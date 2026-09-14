@@ -1,0 +1,14 @@
+services:
+  sonos-knob-bridge:
+    build:
+      context: ./bridge
+    container_name: sonos-knob-bridge
+    restart: unless-stopped
+    network_mode: host
+    environment:
+      SONOS_GROUP_MEMBERS: "${SONOS_GROUP_MEMBERS}"
+      SONOS_BRIDGE_PORT: "${SONOS_BRIDGE_PORT:-8000}"
+      SONOS_API_KEY: "${SONOS_API_KEY}"
+      SONOS_DISCOVERY_TIMEOUT: "${SONOS_DISCOVERY_TIMEOUT:-5}"
+      SONOS_GROUP_CACHE_SECONDS: "${SONOS_GROUP_CACHE_SECONDS:-30}"
+      LOG_LEVEL: "${LOG_LEVEL:-INFO}"

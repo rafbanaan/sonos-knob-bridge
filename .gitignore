@@ -1,0 +1,10 @@
+.env
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.venv/
+.pio/
+.vscode/
+firmware/include/config.h
+.DS_Store
+Thumbs.db
