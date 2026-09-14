@@ -1,18 +1,14 @@
 #include <Arduino.h>
 #include <ArduinoJson.h>
 #include <HTTPClient.h>
-#include <U8g2lib.h>
 #include <WiFi.h>
 #include <SPI.h>
+#include <Adafruit_GFX.h>
+#include <Adafruit_GC9A01A.h>
 
 #include "config.h"
 
-U8G2_SSD1306_128X64_NONAME_F_4W_HW_SPI display(
-    U8G2_R0,
-    PIN_OLED_CS,
-    PIN_OLED_DC,
-    PIN_OLED_RST
-);
+Adafruit_GC9A01A display(PIN_LCD_CS, PIN_LCD_DC, PIN_LCD_RST);
 
 struct AppState {
   bool wifiConnected = false;
@@ -21,16 +17,31 @@ struct AppState {
   bool haveStatus = false;
 
   int volume = -1;
-  String groupName = "Sonos";
   String playback = "UNKNOWN";
 };
 
 AppState state;
 
+enum class ScreenMode {
+  UNKNOWN,
+  NO_WIFI,
+  BRIDGE_OFFLINE,
+  CONNECTING,
+  MAIN
+};
+
+ScreenMode renderedMode = ScreenMode::UNKNOWN;
+
+int renderedVolume = -999;
+bool renderedMuted = false;
+bool renderedBridgeConnected = false;
+String renderedPlayback = "";
+bool displayDirty = true;
+
 unsigned long lastStatusPoll = 0;
 unsigned long lastWifiAttempt = 0;
-unsigned long lastDisplayDraw = 0;
 
+// Rotary encoder state
 int encoderLastAB = 0;
 int encoderQuarterSteps = 0;
 int pendingVolumeDelta = 0;
@@ -45,60 +56,84 @@ const int8_t ENCODER_TRANSITIONS[16] = {
     0, +1, -1, 0
 };
 
+// Button state
 bool buttonRaw = HIGH;
 bool buttonStable = HIGH;
 unsigned long buttonChangedAt = 0;
 unsigned long buttonPressedAt = 0;
 
+// Colors
+uint16_t COLOR_BG;
+uint16_t COLOR_TEXT;
+uint16_t COLOR_DIM;
+uint16_t COLOR_ACCENT;
+uint16_t COLOR_MUTE;
+
+void markDisplayDirty() {
+  displayDirty = true;
+}
+
 int clampVolume(int value) {
   return constrain(value, 0, 100);
 }
 
-String fitText(const String &input, uint8_t maxWidth) {
-  if (display.getStrWidth(input.c_str()) <= maxWidth) {
-    return input;
-  }
-
-  String result = input;
-  while (result.length() > 1) {
-    result.remove(result.length() - 1);
-    String candidate = result + "...";
-    if (display.getStrWidth(candidate.c_str()) <= maxWidth) {
-      return candidate;
-    }
-  }
-  return "...";
-}
-
 void markBridgeOffline() {
-  state.bridgeConnected = false;
+  if (state.bridgeConnected) {
+    state.bridgeConnected = false;
+    markDisplayDirty();
+  }
 }
 
 void applyJsonState(JsonDocument &doc) {
+  bool changed = false;
+
   if (doc["volume"].is<int>()) {
-    state.volume = clampVolume(doc["volume"].as<int>());
+    int value = clampVolume(doc["volume"].as<int>());
+    if (value != state.volume) {
+      state.volume = value;
+      changed = true;
+    }
   }
 
   if (doc["muted"].is<bool>()) {
-    state.muted = doc["muted"].as<bool>();
+    bool value = doc["muted"].as<bool>();
+    if (value != state.muted) {
+      state.muted = value;
+      changed = true;
+    }
   }
 
   if (doc["playback"].is<const char *>()) {
-    state.playback = String(doc["playback"].as<const char *>());
+    String value = String(doc["playback"].as<const char *>());
+    if (value != state.playback) {
+      state.playback = value;
+      changed = true;
+    }
   }
 
-  if (doc["group_name"].is<const char *>()) {
-    state.groupName = String(doc["group_name"].as<const char *>());
-  }
-
+  bool connected = true;
   if (doc["connected"].is<bool>()) {
-    state.bridgeConnected = doc["connected"].as<bool>();
-  } else {
-    state.bridgeConnected = true;
+    connected = doc["connected"].as<bool>();
   }
 
-  state.haveStatus = true;
+  if (connected != state.bridgeConnected) {
+    state.bridgeConnected = connected;
+    changed = true;
+  }
+
+  if (!state.haveStatus) {
+    state.haveStatus = true;
+    changed = true;
+  }
+
+  if (changed) {
+    markDisplayDirty();
+  }
 }
+
+// -----------------------------------------------------------------------------
+// HTTP
+// -----------------------------------------------------------------------------
 
 bool apiRequest(
     const char *method,
@@ -107,7 +142,10 @@ bool apiRequest(
     JsonDocument &response
 ) {
   if (WiFi.status() != WL_CONNECTED) {
-    state.wifiConnected = false;
+    if (state.wifiConnected) {
+      state.wifiConnected = false;
+      markDisplayDirty();
+    }
     markBridgeOffline();
     return false;
   }
@@ -163,7 +201,11 @@ bool apiRequest(
     return false;
   }
 
-  state.bridgeConnected = true;
+  if (!state.bridgeConnected) {
+    state.bridgeConnected = true;
+    markDisplayDirty();
+  }
+
   return true;
 }
 
@@ -177,8 +219,7 @@ bool fetchStatus() {
   applyJsonState(response);
 
   Serial.printf(
-      "[INFO] %s | volume=%d mute=%d playback=%s\n",
-      state.groupName.c_str(),
+      "[INFO] volume=%d mute=%d playback=%s\n",
       state.volume,
       state.muted,
       state.playback.c_str()
@@ -200,6 +241,7 @@ bool sendRelativeVolume(int delta) {
   serializeJson(request, body);
 
   JsonDocument response;
+
   if (!apiRequest("POST", "/api/v1/volume/relative", body, response)) {
     return false;
   }
@@ -210,6 +252,7 @@ bool sendRelativeVolume(int delta) {
 
 bool togglePlayback() {
   JsonDocument response;
+
   if (!apiRequest("POST", "/api/v1/playback/toggle", "{}", response)) {
     return false;
   }
@@ -220,6 +263,7 @@ bool togglePlayback() {
 
 bool toggleMute() {
   JsonDocument response;
+
   if (!apiRequest("POST", "/api/v1/mute/toggle", "{}", response)) {
     return false;
   }
@@ -227,6 +271,10 @@ bool toggleMute() {
   applyJsonState(response);
   return true;
 }
+
+// -----------------------------------------------------------------------------
+// Wi-Fi
+// -----------------------------------------------------------------------------
 
 void beginWifi() {
   Serial.printf("[INFO] Connecting to Wi-Fi: %s\n", WIFI_SSID);
@@ -245,18 +293,20 @@ void updateWifi() {
 
   if (connected && !state.wifiConnected) {
     state.wifiConnected = true;
+    markDisplayDirty();
+
     Serial.printf(
         "[INFO] Wi-Fi connected: %s\n",
         WiFi.localIP().toString().c_str()
     );
+
     lastStatusPoll = 0;
   } else if (!connected) {
-    if (state.wifiConnected) {
-      Serial.println("[WARN] Wi-Fi disconnected");
+    if (state.wifiConnected || state.bridgeConnected) {
+      state.wifiConnected = false;
+      state.bridgeConnected = false;
+      markDisplayDirty();
     }
-
-    state.wifiConnected = false;
-    state.bridgeConnected = false;
 
     if (millis() - lastWifiAttempt >= 10000) {
       Serial.println("[INFO] Retrying Wi-Fi");
@@ -267,85 +317,322 @@ void updateWifi() {
   }
 }
 
-void drawDisplay() {
-  if (millis() - lastDisplayDraw < 40) {
+// -----------------------------------------------------------------------------
+// Display helpers
+// -----------------------------------------------------------------------------
+
+void drawCenteredText(
+    const String &text,
+    int16_t y,
+    uint8_t size,
+    uint16_t color
+) {
+  display.setTextSize(size);
+  display.setTextColor(color);
+  display.setTextWrap(false);
+
+  int16_t x1, y1;
+  uint16_t w, h;
+
+  display.getTextBounds(text.c_str(), 0, y, &x1, &y1, &w, &h);
+
+  int16_t x = (240 - (int16_t)w) / 2;
+  display.setCursor(x, y);
+  display.print(text);
+}
+
+void drawSpeakerIcon(int cx, int cy, uint16_t color) {
+  display.fillRect(cx - 11, cy - 4, 5, 8, color);
+  display.fillTriangle(
+      cx - 6, cy - 7,
+      cx + 1, cy,
+      cx - 6, cy + 7,
+      color
+  );
+
+  // Sound waves.
+  display.drawLine(cx + 5, cy - 4, cx + 8, cy - 1, color);
+  display.drawLine(cx + 8, cy - 1, cx + 8, cy + 1, color);
+  display.drawLine(cx + 8, cy + 1, cx + 5, cy + 4, color);
+
+  display.drawLine(cx + 9, cy - 7, cx + 13, cy - 3, color);
+  display.drawLine(cx + 13, cy - 3, cx + 13, cy + 3, color);
+  display.drawLine(cx + 13, cy + 3, cx + 9, cy + 7, color);
+}
+
+void drawPlayIcon(int cx, int cy, uint16_t color) {
+  display.fillTriangle(
+      cx - 6, cy - 9,
+      cx - 6, cy + 9,
+      cx + 10, cy,
+      color
+  );
+}
+
+void drawPauseIcon(int cx, int cy, uint16_t color) {
+  display.fillRoundRect(cx - 9, cy - 9, 6, 18, 2, color);
+  display.fillRoundRect(cx + 3, cy - 9, 6, 18, 2, color);
+}
+
+void drawMuteIcon(int cx, int cy, uint16_t color) {
+  display.fillRect(cx - 12, cy - 4, 5, 8, color);
+  display.fillTriangle(
+      cx - 7, cy - 7,
+      cx, cy,
+      cx - 7, cy + 7,
+      color
+  );
+
+  display.drawLine(cx + 4, cy - 9, cx + 13, cy + 9, color);
+  display.drawLine(cx + 4, cy + 9, cx + 13, cy - 9, color);
+}
+
+void drawVolumeRingBase() {
+  const float startDeg = 135.0f;
+  const float totalDeg = 270.0f;
+  const int points = 92;
+
+  for (int i = 0; i <= points; i++) {
+    float fraction = (float)i / (float)points;
+    float angleRad =
+        (startDeg + totalDeg * fraction) * DEG_TO_RAD;
+
+    int16_t x = 120 + cosf(angleRad) * 101;
+    int16_t y = 120 + sinf(angleRad) * 101;
+
+    display.fillCircle(x, y, 2, COLOR_DIM);
+  }
+}
+
+void updateVolumeRing(int volume) {
+  int safeVolume = constrain(volume, 0, 100);
+
+  const float startDeg = 135.0f;
+  const float totalDeg = 270.0f;
+  const int points = 92;
+
+  for (int i = 0; i <= points; i++) {
+    float fraction = (float)i / (float)points;
+    float angleRad =
+        (startDeg + totalDeg * fraction) * DEG_TO_RAD;
+
+    int16_t x = 120 + cosf(angleRad) * 101;
+    int16_t y = 120 + sinf(angleRad) * 101;
+
+    int pointVolume = (i * 100) / points;
+
+    uint16_t color =
+        pointVolume <= safeVolume ? COLOR_ACCENT : COLOR_DIM;
+
+    display.fillCircle(x, y, 2, color);
+  }
+}
+
+void drawStatusScreen(
+    const String &title,
+    const String &line1,
+    const String &line2
+) {
+  display.fillScreen(COLOR_BG);
+
+  display.drawCircle(120, 120, 114, COLOR_DIM);
+  display.drawCircle(120, 120, 113, COLOR_DIM);
+
+  drawCenteredText(title, 62, 2, COLOR_TEXT);
+  drawCenteredText(line1, 106, 2, COLOR_ACCENT);
+
+  if (line2.length()) {
+    drawCenteredText(line2, 140, 1, COLOR_DIM);
+  }
+}
+
+void drawMainStaticLayout() {
+  display.fillScreen(COLOR_BG);
+
+  drawVolumeRingBase();
+
+  // Top icon
+  drawSpeakerIcon(120, 37, COLOR_TEXT);
+
+  // Optional short display label.
+  if (strlen(DISPLAY_LABEL) > 0) {
+    drawCenteredText(DISPLAY_LABEL, 56, 2, COLOR_TEXT);
+  }
+
+  // Static "VOLUME" caption.
+  drawCenteredText("VOLUME", 145, 1, COLOR_ACCENT);
+
+  renderedVolume = -999;
+  renderedMuted = !state.muted;
+  renderedBridgeConnected = !state.bridgeConnected;
+  renderedPlayback = "";
+  renderedMode = ScreenMode::MAIN;
+}
+
+void updateVolumeDisplay() {
+  if (renderedVolume == state.volume) {
     return;
   }
-  lastDisplayDraw = millis();
 
-  display.clearBuffer();
+  int shownVolume = state.volume >= 0 ? state.volume : 0;
 
-  display.setFont(u8g2_font_6x12_tf);
+  updateVolumeRing(shownVolume);
 
-  if (!state.wifiConnected) {
-    display.drawStr(0, 12, "SONOS KNOB");
-    display.setFont(u8g2_font_helvB12_tf);
-    display.drawStr(18, 37, "NO WIFI");
-    display.setFont(u8g2_font_5x8_tf);
-    display.drawStr(25, 55, "reconnecting...");
-    display.sendBuffer();
+  // Clear only the center area.
+  display.fillRect(38, 78, 164, 62, COLOR_BG);
+
+  String volumeText =
+      state.volume >= 0 ? String(state.volume) : "--";
+
+  uint8_t textSize =
+      volumeText.length() >= 3 ? 6 : 7;
+
+  drawCenteredText(
+      volumeText,
+      88,
+      textSize,
+      COLOR_TEXT
+  );
+
+  renderedVolume = state.volume;
+}
+
+String normalizedPlayback() {
+  if (state.playback == "PLAYING") {
+    return "PLAYING";
+  }
+
+  if (state.playback == "PAUSED_PLAYBACK") {
+    return "PAUSED";
+  }
+
+  if (state.playback == "STOPPED") {
+    return "STOPPED";
+  }
+
+  return state.playback;
+}
+
+void updatePlaybackIcon() {
+  String playback = normalizedPlayback();
+
+  if (
+      renderedMuted == state.muted &&
+      renderedPlayback == playback
+  ) {
     return;
+  }
+
+  // Clear only the status icon area.
+  display.fillRect(90, 166, 60, 35, COLOR_BG);
+
+  if (state.muted) {
+    drawMuteIcon(120, 182, COLOR_MUTE);
+  } else if (state.playback == "PLAYING") {
+    // When music is currently playing, show pause as the available action.
+    drawPauseIcon(120, 182, COLOR_TEXT);
+  } else {
+    // When paused/stopped, show play as the available action.
+    drawPlayIcon(120, 182, COLOR_TEXT);
+  }
+
+  renderedMuted = state.muted;
+  renderedPlayback = playback;
+}
+
+ScreenMode currentScreenMode() {
+  if (!state.wifiConnected) {
+    return ScreenMode::NO_WIFI;
   }
 
   if (!state.bridgeConnected && state.haveStatus) {
-    display.drawStr(0, 12, "SONOS KNOB");
-    display.setFont(u8g2_font_helvB10_tf);
-    display.drawStr(9, 36, "BRIDGE OFFLINE");
-    display.setFont(u8g2_font_5x8_tf);
-    display.drawStr(25, 54, "retrying...");
-    display.sendBuffer();
+    return ScreenMode::BRIDGE_OFFLINE;
+  }
+
+  if (!state.haveStatus) {
+    return ScreenMode::CONNECTING;
+  }
+
+  return ScreenMode::MAIN;
+}
+
+void drawDisplay() {
+  if (!displayDirty) {
     return;
   }
 
-  display.setFont(u8g2_font_6x12_tf);
-  String group = fitText(state.groupName, 96);
-  display.drawStr(0, 10, group.c_str());
+  ScreenMode wanted = currentScreenMode();
 
-  if (state.bridgeConnected) {
-    display.drawDisc(123, 6, 2);
-  } else {
-    display.drawCircle(123, 6, 2);
+  if (wanted != renderedMode) {
+    switch (wanted) {
+      case ScreenMode::NO_WIFI:
+        drawStatusScreen(
+            "SONOS KNOB",
+            "NO WIFI",
+            "reconnecting..."
+        );
+        break;
+
+      case ScreenMode::BRIDGE_OFFLINE:
+        drawStatusScreen(
+            "SONOS KNOB",
+            "BRIDGE",
+            "offline"
+        );
+        break;
+
+      case ScreenMode::CONNECTING:
+        drawStatusScreen(
+            "SONOS KNOB",
+            "CONNECTING",
+            "Sonos..."
+        );
+        break;
+
+      case ScreenMode::MAIN:
+        drawMainStaticLayout();
+        break;
+
+      default:
+        break;
+    }
   }
 
-  String volumeText = state.volume >= 0 ? String(state.volume) : "--";
-  display.setFont(u8g2_font_logisoso28_tn);
-  int width = display.getStrWidth(volumeText.c_str());
-  display.drawStr((128 - width) / 2, 45, volumeText.c_str());
-
-  display.setFont(u8g2_font_5x8_tf);
-
-  String left;
-  if (state.playback == "PLAYING") {
-    left = "PLAY";
-  } else if (state.playback == "PAUSED_PLAYBACK") {
-    left = "PAUSE";
-  } else {
-    left = state.playback;
+  if (wanted == ScreenMode::MAIN) {
+    updateVolumeDisplay();
+    updatePlaybackIcon();
   }
 
-  display.drawStr(0, 63, left.c_str());
-
-  if (state.muted) {
-    display.drawStr(96, 63, "MUTE");
-  } else {
-    display.drawStr(102, 63, "VOL");
-  }
-
-  display.sendBuffer();
+  displayDirty = false;
 }
 
+// -----------------------------------------------------------------------------
+// Encoder
+// -----------------------------------------------------------------------------
+
 int readEncoderAB() {
-  int a = digitalRead(PIN_ENCODER_CLK) ? 1 : 0;
-  int b = digitalRead(PIN_ENCODER_DT) ? 1 : 0;
+  int a =
+      digitalRead(PIN_ENCODER_CLK) ? 1 : 0;
+
+  int b =
+      digitalRead(PIN_ENCODER_DT) ? 1 : 0;
+
   return (a << 1) | b;
 }
 
-int accelerationMultiplier(unsigned long now, int direction) {
-  if (lastDetentAt == 0 || direction != lastDetentDirection) {
+int accelerationMultiplier(
+    unsigned long now,
+    int direction
+) {
+  if (
+      lastDetentAt == 0 ||
+      direction != lastDetentDirection
+  ) {
     return 1;
   }
 
-  unsigned long dt = now - lastDetentAt;
+  unsigned long dt =
+      now - lastDetentAt;
 
   if (dt < ACCEL_FAST_MS) {
     return 3;
@@ -360,18 +647,37 @@ int accelerationMultiplier(unsigned long now, int direction) {
 
 void onEncoderDetent(int direction) {
   unsigned long now = millis();
-  int multiplier = accelerationMultiplier(now, direction);
-  int delta = direction * multiplier;
+
+  int multiplier =
+      accelerationMultiplier(
+          now,
+          direction
+      );
+
+  int delta =
+      direction * multiplier;
 
   lastDetentAt = now;
   lastDetentDirection = direction;
   lastEncoderMovement = now;
 
   pendingVolumeDelta += delta;
-  pendingVolumeDelta = constrain(pendingVolumeDelta, -20, 20);
 
+  pendingVolumeDelta =
+      constrain(
+          pendingVolumeDelta,
+          -20,
+          20
+      );
+
+  // Optimistic UI update.
   if (state.volume >= 0) {
-    state.volume = clampVolume(state.volume + delta);
+    state.volume =
+        clampVolume(
+            state.volume + delta
+        );
+
+    markDisplayDirty();
   }
 
   Serial.printf(
@@ -389,14 +695,24 @@ void updateEncoder() {
     return;
   }
 
-  int tableIndex = (encoderLastAB << 2) | newAB;
-  encoderQuarterSteps += ENCODER_TRANSITIONS[tableIndex];
+  int tableIndex =
+      (encoderLastAB << 2) | newAB;
+
+  encoderQuarterSteps +=
+      ENCODER_TRANSITIONS[tableIndex];
+
   encoderLastAB = newAB;
 
-  if (encoderQuarterSteps >= ENCODER_STEPS_PER_DETENT) {
+  if (
+      encoderQuarterSteps >=
+      ENCODER_STEPS_PER_DETENT
+  ) {
     encoderQuarterSteps = 0;
     onEncoderDetent(+1);
-  } else if (encoderQuarterSteps <= -ENCODER_STEPS_PER_DETENT) {
+  } else if (
+      encoderQuarterSteps <=
+      -ENCODER_STEPS_PER_DETENT
+  ) {
     encoderQuarterSteps = 0;
     onEncoderDetent(-1);
   }
@@ -408,33 +724,58 @@ void flushPendingVolume() {
   }
 
   bool timeToFlush =
-      (millis() - lastEncoderMovement >= ENCODER_FLUSH_MS) ||
+      (
+          millis() -
+          lastEncoderMovement >=
+          ENCODER_FLUSH_MS
+      ) ||
       abs(pendingVolumeDelta) >= 10;
 
   if (!timeToFlush) {
     return;
   }
 
-  int delta = constrain(pendingVolumeDelta, -10, 10);
+  int delta =
+      constrain(
+          pendingVolumeDelta,
+          -10,
+          10
+      );
+
   pendingVolumeDelta -= delta;
 
-  Serial.printf("[INFO] Sending volume delta %+d\n", delta);
+  Serial.printf(
+      "[INFO] Sending volume delta %+d\n",
+      delta
+  );
 
   if (!sendRelativeVolume(delta)) {
-    Serial.println("[WARN] Volume command failed");
+    Serial.println(
+        "[WARN] Volume command failed"
+    );
+
     pendingVolumeDelta = 0;
   }
 }
 
+// -----------------------------------------------------------------------------
+// Encoder push button
+// -----------------------------------------------------------------------------
+
 void updateButton() {
-  bool raw = digitalRead(PIN_ENCODER_SW);
+  bool raw =
+      digitalRead(PIN_ENCODER_SW);
 
   if (raw != buttonRaw) {
     buttonRaw = raw;
     buttonChangedAt = millis();
   }
 
-  if (millis() - buttonChangedAt < 25) {
+  // Debounce.
+  if (
+      millis() -
+      buttonChangedAt < 25
+  ) {
     return;
   }
 
@@ -449,39 +790,119 @@ void updateButton() {
     return;
   }
 
-  unsigned long heldFor = millis() - buttonPressedAt;
+  unsigned long heldFor =
+      millis() - buttonPressedAt;
 
   if (heldFor >= LONG_PRESS_MS) {
-    Serial.println("[INFO] Long press -> mute toggle");
+    Serial.println(
+        "[INFO] Long press -> mute toggle"
+    );
+
     toggleMute();
   } else {
-    Serial.println("[INFO] Short press -> playback toggle");
+    Serial.println(
+        "[INFO] Short press -> playback toggle"
+    );
+
     togglePlayback();
   }
+}
+
+// -----------------------------------------------------------------------------
+// Setup
+// -----------------------------------------------------------------------------
+
+void setupDisplay() {
+  SPI.begin(
+      PIN_LCD_SCL,
+      -1,
+      PIN_LCD_SDA,
+      PIN_LCD_CS
+  );
+
+  display.begin(LCD_SPI_FREQUENCY);
+  display.setRotation(0);
+
+  COLOR_BG =
+      GC9A01A_BLACK;
+
+  COLOR_TEXT =
+      GC9A01A_WHITE;
+
+  COLOR_DIM =
+      display.color565(
+          22,
+          48,
+          98
+      );
+
+  COLOR_ACCENT =
+      display.color565(
+          30,
+          195,
+          255
+      );
+
+  COLOR_MUTE =
+      display.color565(
+          255,
+          70,
+          70
+      );
+
+  display.fillScreen(COLOR_BG);
+
+  drawSpeakerIcon(
+      120,
+      70,
+      COLOR_TEXT
+  );
+
+  drawCenteredText(
+      "SONOS",
+      98,
+      3,
+      COLOR_TEXT
+  );
+
+  drawCenteredText(
+      "starting...",
+      145,
+      1,
+      COLOR_DIM
+  );
+
+  delay(500);
+
+  renderedMode =
+      ScreenMode::UNKNOWN;
+
+  markDisplayDirty();
 }
 
 void setup() {
   Serial.begin(115200);
   delay(100);
 
-  pinMode(PIN_ENCODER_CLK, INPUT_PULLUP);
-  pinMode(PIN_ENCODER_DT, INPUT_PULLUP);
-  pinMode(PIN_ENCODER_SW, INPUT_PULLUP);
+  pinMode(
+      PIN_ENCODER_CLK,
+      INPUT_PULLUP
+  );
 
-  encoderLastAB = readEncoderAB();
+  pinMode(
+      PIN_ENCODER_DT,
+      INPUT_PULLUP
+  );
 
-  // 7-pin OLED uses 4-wire SPI.
-  // SCL = SPI clock (XIAO D8), SDA = SPI MOSI/data (XIAO D10).
-  SPI.begin(PIN_OLED_SCL, -1, PIN_OLED_SDA, PIN_OLED_CS);
-  display.begin();
+  pinMode(
+      PIN_ENCODER_SW,
+      INPUT_PULLUP
+  );
 
-  display.clearBuffer();
-  display.setFont(u8g2_font_helvB10_tf);
-  display.drawStr(13, 25, "SONOS KNOB");
-  display.setFont(u8g2_font_6x12_tf);
-  display.drawStr(29, 45, "starting...");
-  display.sendBuffer();
+  encoderLastAB =
+      readEncoderAB();
 
+  setupDisplay();
   beginWifi();
 }
 
@@ -495,12 +916,18 @@ void loop() {
   if (
       state.wifiConnected &&
       pendingVolumeDelta == 0 &&
-      (lastStatusPoll == 0 || millis() - lastStatusPoll >= STATUS_POLL_MS)
+      (
+          lastStatusPoll == 0 ||
+          millis() -
+          lastStatusPoll >=
+          STATUS_POLL_MS
+      )
   ) {
     lastStatusPoll = millis();
     fetchStatus();
   }
 
   drawDisplay();
+
   delay(1);
 }

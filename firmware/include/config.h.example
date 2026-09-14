@@ -1,29 +1,25 @@
 #pragma once
 
+// Wi-Fi
 #define WIFI_SSID "CHANGE_ME"
 #define WIFI_PASSWORD "CHANGE_ME"
 #define DEVICE_HOSTNAME "sonos-volume-knob"
 
+// Sonos bridge
 #define BRIDGE_URL "http://192.168.1.50:8000"
 #define BRIDGE_API_KEY "change-me"
 
-// Seeed Studio XIAO ESP32-C3 + 7-pin SPI OLED
-// OLED: RST / CS / DC / SDA / SCL / GND / VCC
-// Encoder: CLK / DT / SW / + / GND
+// Seeed Studio XIAO ESP32-C3 + GC9A01
+#define PIN_LCD_CS    3   // D1
+#define PIN_LCD_DC    4   // D2
+#define PIN_LCD_RST   5   // D3
+#define PIN_LCD_SCL   8   // D8 / SPI SCK
+#define PIN_LCD_SDA  10   // D10 / SPI MOSI
 
-// OLED control
-#define PIN_OLED_CS   3   // XIAO D1 / GPIO3
-#define PIN_OLED_DC   4   // XIAO D2 / GPIO4
-#define PIN_OLED_RST  5   // XIAO D3 / GPIO5
-
-// OLED hardware SPI
-#define PIN_OLED_SCL  8   // XIAO D8 / GPIO8 / SCK
-#define PIN_OLED_SDA 10   // XIAO D10 / GPIO10 / MOSI
-
-// Encoder
-#define PIN_ENCODER_CLK  6   // XIAO D4 / GPIO6
-#define PIN_ENCODER_DT   7   // XIAO D5 / GPIO7
-#define PIN_ENCODER_SW  20   // XIAO D7 / GPIO20
+// Rotary encoder
+#define PIN_ENCODER_CLK  6   // D4
+#define PIN_ENCODER_DT   7   // D5
+#define PIN_ENCODER_SW  20   // D7
 
 #define ENCODER_STEPS_PER_DETENT 4
 
@@ -33,3 +29,5 @@
 #define ACCEL_MEDIUM_MS 150
 #define ACCEL_FAST_MS 75
 #define HTTP_TIMEOUT_MS 1200
+
+#define LCD_SPI_FREQUENCY 20000000
