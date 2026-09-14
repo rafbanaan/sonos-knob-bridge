@@ -31,3 +31,5 @@
 #define HTTP_TIMEOUT_MS 1200
 
 #define LCD_SPI_FREQUENCY 20000000
+
+#define DISPLAY_LABEL "Radio"
