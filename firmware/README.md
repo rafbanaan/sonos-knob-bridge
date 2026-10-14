@@ -41,14 +41,22 @@ This firmware is for:
 
 The LCD code uses Adafruit's GC9A01A library rather than U8g2.
 
-The UI contains:
+Choose the screen design in `include/config.h`:
 
-- circular volume ring
+```cpp
+#define SCREEN_DESIGN SCREEN_DESIGN_FILL_LEVEL  // 1c Fill level (default)
+#define SCREEN_DESIGN SCREEN_DESIGN_DOT_RING    // 1a Dot ring
+```
+
+Both designs show:
+
+- room name (`DISPLAY_LABEL`, or the Sonos group name when empty)
 - large central volume value
-- Sonos group name
-- play/pause state
+- volume level (fill level or dot ring)
 - mute state
 - Wi-Fi and bridge errors
+
+See the main README for screenshots, and for regenerating fonts and previews.
 
 ## If the display is still blank
 
