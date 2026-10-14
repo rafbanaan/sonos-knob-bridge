@@ -1,7 +1,7 @@
 # Sonos Physical Volume Knob — V0.1
 
 A local physical Sonos group controller built around an ESP32-C3, EC11 encoder
-and a small OLED.
+and a 1.28" round GC9A01 display (240×240).
 
 ```text
 ESP32-C3 knob
@@ -21,13 +21,51 @@ Sonos group
 - Fast turn: volume ±3
 - Short knob press: play/pause
 - Long knob press: mute/unmute
-- OLED: group, volume, playback, mute, Wi-Fi/bridge state
+- Display: room/group name, volume, mute, Wi-Fi/bridge state
+
+## Screen designs
+
+Two designs are built in. Pick one in `firmware/include/config.h`:
+
+```cpp
+#define SCREEN_DESIGN SCREEN_DESIGN_FILL_LEVEL   // 1c Fill level (default)
+// #define SCREEN_DESIGN SCREEN_DESIGN_DOT_RING  // 1a Dot ring
+```
+
+### 1c Fill level (default)
+
+A light panel that fills up with a sage "liquid" as the volume rises. The
+surface is a gentle wave; it goes flat and grey when the group is muted.
+
+| Volume | Muted | Status |
+|:---:|:---:|:---:|
+| ![Fill level](docs/screens/fill-level.png) | ![Fill level, muted](docs/screens/fill-level-muted.png) | ![Fill level, status screen](docs/screens/fill-level-status.png) |
+
+### 1a Dot ring
+
+A dark panel with a ring of 40 dots. Lit dots fade from sage to terracotta as
+the volume rises, and turn grey when muted.
+
+| Volume | Muted | Status |
+|:---:|:---:|:---:|
+| ![Dot ring](docs/screens/dot-ring.png) | ![Dot ring, muted](docs/screens/dot-ring-muted.png) | ![Dot ring, status screen](docs/screens/dot-ring-status.png) |
+
+Both designs show the room name at the top. It comes from `DISPLAY_LABEL` in
+`config.h`, or from the Sonos group name reported by the bridge when
+`DISPLAY_LABEL` is empty. The status screen is shown while starting, while
+connecting to the bridge, without Wi-Fi and when the bridge is offline.
+
+The numbers use [Caprasimo](https://fonts.google.com/specimen/Caprasimo) and
+the labels [Figtree](https://fonts.google.com/specimen/Figtree) (both SIL Open
+Font License), pre-rendered as anti-aliased bitmaps in
+`firmware/src/screen_fonts.h`. See [Changing the screens](#changing-the-screens).
 
 
 ## Hardware wiring
 
 This version is configured for the **Seeed Studio XIAO ESP32-C3 (pre-soldered)**,
-a rotary encoder module with `CLK / DT / SW / + / GND`, and a **7-pin SPI OLED**.
+a rotary encoder module with `CLK / DT / SW / + / GND`, and a **GC9A01 1.28"
+round SPI LCD (240×240)** with `RST / CS / DC / SDA / SCL / GND / VCC`.
 
 ### Encoder
 
@@ -39,9 +77,9 @@ a rotary encoder module with `CLK / DT / SW / + / GND`, and a **7-pin SPI OLED**
 | + | 3V3 |
 | GND | GND |
 
-### SPI OLED
+### GC9A01 display
 
-| OLED | XIAO |
+| Display | XIAO |
 |---|---|
 | RST | D3 / GPIO5 |
 | CS | D1 / GPIO3 |
@@ -129,6 +167,29 @@ Set Wi-Fi, bridge IP and the same API key:
 #define BRIDGE_API_KEY "YOUR_KEY"
 ```
 
+`config.h` is ignored by git, so your credentials stay local. When updating
+from an older version, copy the new options from `config.h.example`; options
+missing from `config.h` fall back to their defaults.
+
+All options:
+
+| Option | Default | Meaning |
+|---|---|---|
+| `WIFI_SSID`, `WIFI_PASSWORD` | — | Wi-Fi credentials |
+| `DEVICE_HOSTNAME` | `sonos-volume-knob` | Hostname on your network |
+| `BRIDGE_URL` | — | Base URL of the bridge |
+| `BRIDGE_API_KEY` | — | Same value as `SONOS_API_KEY` |
+| `PIN_LCD_*`, `PIN_ENCODER_*` | XIAO pins above | GPIO assignment |
+| `ENCODER_STEPS_PER_DETENT` | `4` | Quadrature steps per click |
+| `LONG_PRESS_MS` | `700` | Hold time for mute |
+| `ENCODER_FLUSH_MS` | `80` | Idle time before a volume change is sent |
+| `STATUS_POLL_MS` | `4000` | Status poll interval |
+| `ACCEL_MEDIUM_MS`, `ACCEL_FAST_MS` | `150`, `75` | Click intervals for ±2 / ±3 steps |
+| `HTTP_TIMEOUT_MS` | `1200` | Bridge request timeout |
+| `LCD_SPI_FREQUENCY` | `20000000` | Display SPI clock |
+| `SCREEN_DESIGN` | `SCREEN_DESIGN_FILL_LEVEL` | `SCREEN_DESIGN_FILL_LEVEL` (1c) or `SCREEN_DESIGN_DOT_RING` (1a) |
+| `DISPLAY_LABEL` | `""` | Room name on screen; empty uses the Sonos group name |
+
 ## 3. Build with PlatformIO
 
 Open `firmware` as the PlatformIO project, or run:
@@ -142,17 +203,48 @@ pio device monitor
 
 The configured PlatformIO target is `seeed_xiao_esp32c3`.
 
-## OLED
+## Display
 
 Default target:
 
 ```text
-SSD1306
-128x64
-4-wire hardware SPI
+GC9A01 / GC9A01A
+240x240 round IPS
+4-wire hardware SPI (Adafruit_GC9A01A)
 ```
 
-If the panel is SH1106 or another controller, change the U8g2 display constructor in `main.cpp`.
+The screen is drawn in 20-row bands from a 9.6 KB buffer, and a volume change
+only redraws the rows that changed. The encoder keeps being read between
+bands, so turning the knob quickly does not lose clicks while the display
+updates.
+
+If the display stays blank or shows noise, lower `LCD_SPI_FREQUENCY` to
+`10000000`; long breadboard wires make high-speed SPI unreliable.
+
+## Changing the screens
+
+The screen code lives in `firmware/src/screens.cpp` and has no Arduino
+dependencies, so it also builds on a desktop machine. To render the README
+previews after changing it:
+
+```bash
+g++ -std=c++17 -O2 -I firmware/src -o preview \
+    firmware/tools/preview.cpp firmware/src/screens.cpp
+./preview docs/screens
+```
+
+The preview tool also checks that a partial redraw matches a full redraw.
+
+To regenerate the fonts (for example to add characters or change a size), edit
+the `FONTS` list in `firmware/tools/make_fonts.py` and run:
+
+```bash
+pip install pillow
+python firmware/tools/make_fonts.py
+```
+
+Room names are rendered with printable ASCII only; other characters (such as
+accented letters) are skipped.
 
 ## Encoder tuning
 
@@ -184,6 +276,20 @@ All `/api/v1/*` routes require:
 X-API-Key: YOUR_KEY
 ```
 
+## Project layout
+
+```text
+bridge/                 FastAPI + SoCo bridge (Docker)
+firmware/
+  include/config.h.example
+  src/main.cpp          Wi-Fi, bridge API, encoder, button
+  src/screens.cpp       Screen designs (1a Dot ring, 1c Fill level)
+  src/screen_fonts.h    Generated fonts
+  tools/make_fonts.py   Font generator
+  tools/preview.cpp     Desktop preview renderer
+docs/screens/           Screen previews used in this README
+```
+
 ## Sonos behavior
 
 The bridge discovers the topology and looks for a group whose complete member
@@ -199,12 +305,12 @@ sent to the group's coordinator.
 ```text
 Body:  ~45 x 45 x 23-25 mm
 Knob:  30-32 mm
-OLED:  recessed above knob
+LCD:   1.28" round, recessed above knob
 USB-C: rear opening aligned to ESP32
 Bottom: removable service plate
 ```
 
-A thin smoked acrylic window over the OLED will hide the raw display module and
+A thin smoked acrylic window over the display will hide the raw module and
 make the top face look much cleaner.
 
 ## Notes

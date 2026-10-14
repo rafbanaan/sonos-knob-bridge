@@ -7,6 +7,23 @@
 #include <Adafruit_GC9A01A.h>
 
 #include "config.h"
+#include "screens.h"
+
+// Screen designs selectable with SCREEN_DESIGN in config.h.
+#define SCREEN_DESIGN_DOT_RING 1    // 1a: dot ring
+#define SCREEN_DESIGN_FILL_LEVEL 2  // 1c: fill level
+
+#ifndef SCREEN_DESIGN
+#define SCREEN_DESIGN SCREEN_DESIGN_FILL_LEVEL
+#endif
+
+#if SCREEN_DESIGN != SCREEN_DESIGN_DOT_RING && SCREEN_DESIGN != SCREEN_DESIGN_FILL_LEVEL
+#error "SCREEN_DESIGN must be SCREEN_DESIGN_DOT_RING or SCREEN_DESIGN_FILL_LEVEL"
+#endif
+
+#ifndef DISPLAY_LABEL
+#define DISPLAY_LABEL ""
+#endif
 
 Adafruit_GC9A01A display(PIN_LCD_CS, PIN_LCD_DC, PIN_LCD_RST);
 
@@ -18,6 +35,7 @@ struct AppState {
 
   int volume = -1;
   String playback = "UNKNOWN";
+  String groupName = "";
 };
 
 AppState state;
@@ -31,11 +49,6 @@ enum class ScreenMode {
 };
 
 ScreenMode renderedMode = ScreenMode::UNKNOWN;
-
-int renderedVolume = -999;
-bool renderedMuted = false;
-bool renderedBridgeConnected = false;
-String renderedPlayback = "";
 bool displayDirty = true;
 
 unsigned long lastStatusPoll = 0;
@@ -61,13 +74,6 @@ bool buttonRaw = HIGH;
 bool buttonStable = HIGH;
 unsigned long buttonChangedAt = 0;
 unsigned long buttonPressedAt = 0;
-
-// Colors
-uint16_t COLOR_BG;
-uint16_t COLOR_TEXT;
-uint16_t COLOR_DIM;
-uint16_t COLOR_ACCENT;
-uint16_t COLOR_MUTE;
 
 void markDisplayDirty() {
   displayDirty = true;
@@ -107,6 +113,14 @@ void applyJsonState(JsonDocument &doc) {
     String value = String(doc["playback"].as<const char *>());
     if (value != state.playback) {
       state.playback = value;
+      changed = true;
+    }
+  }
+
+  if (doc["group_name"].is<const char *>()) {
+    String value = String(doc["group_name"].as<const char *>());
+    if (value != state.groupName) {
+      state.groupName = value;
       changed = true;
     }
   }
@@ -318,226 +332,38 @@ void updateWifi() {
 }
 
 // -----------------------------------------------------------------------------
-// Display helpers
+// Display
 // -----------------------------------------------------------------------------
 
-void drawCenteredText(
-    const String &text,
-    int16_t y,
-    uint8_t size,
-    uint16_t color
-) {
-  display.setTextSize(size);
-  display.setTextColor(color);
-  display.setTextWrap(false);
+void updateEncoder();
 
-  int16_t x1, y1;
-  uint16_t w, h;
-
-  display.getTextBounds(text.c_str(), 0, y, &x1, &y1, &w, &h);
-
-  int16_t x = (240 - (int16_t)w) / 2;
-  display.setCursor(x, y);
-  display.print(text);
-}
-
-void drawSpeakerIcon(int cx, int cy, uint16_t color) {
-  display.fillRect(cx - 11, cy - 4, 5, 8, color);
-  display.fillTriangle(
-      cx - 6, cy - 7,
-      cx + 1, cy,
-      cx - 6, cy + 7,
-      color
-  );
-
-  // Sound waves.
-  display.drawLine(cx + 5, cy - 4, cx + 8, cy - 1, color);
-  display.drawLine(cx + 8, cy - 1, cx + 8, cy + 1, color);
-  display.drawLine(cx + 8, cy + 1, cx + 5, cy + 4, color);
-
-  display.drawLine(cx + 9, cy - 7, cx + 13, cy - 3, color);
-  display.drawLine(cx + 13, cy - 3, cx + 13, cy + 3, color);
-  display.drawLine(cx + 13, cy + 3, cx + 9, cy + 7, color);
-}
-
-void drawPlayIcon(int cx, int cy, uint16_t color) {
-  display.fillTriangle(
-      cx - 6, cy - 9,
-      cx - 6, cy + 9,
-      cx + 10, cy,
-      color
+void flushDisplayRows(int y, int rows, const uint16_t *pixels, void *) {
+  display.drawRGBBitmap(
+      0,
+      y,
+      const_cast<uint16_t *>(pixels),
+      screens::kSize,
+      rows
   );
 }
 
-void drawPauseIcon(int cx, int cy, uint16_t color) {
-  display.fillRoundRect(cx - 9, cy - 9, 6, 18, 2, color);
-  display.fillRoundRect(cx + 3, cy - 9, 6, 18, 2, color);
+// Keep reading the encoder while a redraw is being pushed to the panel.
+void pollInputWhileDrawing(void *) {
+  updateEncoder();
 }
 
-void drawMuteIcon(int cx, int cy, uint16_t color) {
-  display.fillRect(cx - 12, cy - 4, 5, 8, color);
-  display.fillTriangle(
-      cx - 7, cy - 7,
-      cx, cy,
-      cx - 7, cy + 7,
-      color
-  );
+screens::Renderer screen(
+    static_cast<screens::Design>(SCREEN_DESIGN),
+    flushDisplayRows,
+    pollInputWhileDrawing
+);
 
-  display.drawLine(cx + 4, cy - 9, cx + 13, cy + 9, color);
-  display.drawLine(cx + 4, cy + 9, cx + 13, cy - 9, color);
-}
-
-void drawVolumeRingBase() {
-  const float startDeg = 135.0f;
-  const float totalDeg = 270.0f;
-  const int points = 92;
-
-  for (int i = 0; i <= points; i++) {
-    float fraction = (float)i / (float)points;
-    float angleRad =
-        (startDeg + totalDeg * fraction) * DEG_TO_RAD;
-
-    int16_t x = 120 + cosf(angleRad) * 101;
-    int16_t y = 120 + sinf(angleRad) * 101;
-
-    display.fillCircle(x, y, 2, COLOR_DIM);
-  }
-}
-
-void updateVolumeRing(int volume) {
-  int safeVolume = constrain(volume, 0, 100);
-
-  const float startDeg = 135.0f;
-  const float totalDeg = 270.0f;
-  const int points = 92;
-
-  for (int i = 0; i <= points; i++) {
-    float fraction = (float)i / (float)points;
-    float angleRad =
-        (startDeg + totalDeg * fraction) * DEG_TO_RAD;
-
-    int16_t x = 120 + cosf(angleRad) * 101;
-    int16_t y = 120 + sinf(angleRad) * 101;
-
-    int pointVolume = (i * 100) / points;
-
-    uint16_t color =
-        pointVolume <= safeVolume ? COLOR_ACCENT : COLOR_DIM;
-
-    display.fillCircle(x, y, 2, color);
-  }
-}
-
-void drawStatusScreen(
-    const String &title,
-    const String &line1,
-    const String &line2
-) {
-  display.fillScreen(COLOR_BG);
-
-  display.drawCircle(120, 120, 114, COLOR_DIM);
-  display.drawCircle(120, 120, 113, COLOR_DIM);
-
-  drawCenteredText(title, 62, 2, COLOR_TEXT);
-  drawCenteredText(line1, 106, 2, COLOR_ACCENT);
-
-  if (line2.length()) {
-    drawCenteredText(line2, 140, 1, COLOR_DIM);
-  }
-}
-
-void drawMainStaticLayout() {
-  display.fillScreen(COLOR_BG);
-
-  drawVolumeRingBase();
-
-  // Top icon
-  drawSpeakerIcon(120, 37, COLOR_TEXT);
-
-  // Optional short display label.
+const char *roomLabel() {
   if (strlen(DISPLAY_LABEL) > 0) {
-    drawCenteredText(DISPLAY_LABEL, 56, 2, COLOR_TEXT);
+    return DISPLAY_LABEL;
   }
 
-  // Static "VOLUME" caption.
-  drawCenteredText("VOLUME", 145, 1, COLOR_ACCENT);
-
-  renderedVolume = -999;
-  renderedMuted = !state.muted;
-  renderedBridgeConnected = !state.bridgeConnected;
-  renderedPlayback = "";
-  renderedMode = ScreenMode::MAIN;
-}
-
-void updateVolumeDisplay() {
-  if (renderedVolume == state.volume) {
-    return;
-  }
-
-  int shownVolume = state.volume >= 0 ? state.volume : 0;
-
-  updateVolumeRing(shownVolume);
-
-  // Clear only the center area.
-  display.fillRect(38, 78, 164, 62, COLOR_BG);
-
-  String volumeText =
-      state.volume >= 0 ? String(state.volume) : "--";
-
-  uint8_t textSize =
-      volumeText.length() >= 3 ? 6 : 7;
-
-  drawCenteredText(
-      volumeText,
-      88,
-      textSize,
-      COLOR_TEXT
-  );
-
-  renderedVolume = state.volume;
-}
-
-String normalizedPlayback() {
-  if (state.playback == "PLAYING") {
-    return "PLAYING";
-  }
-
-  if (state.playback == "PAUSED_PLAYBACK") {
-    return "PAUSED";
-  }
-
-  if (state.playback == "STOPPED") {
-    return "STOPPED";
-  }
-
-  return state.playback;
-}
-
-void updatePlaybackIcon() {
-  String playback = normalizedPlayback();
-
-  if (
-      renderedMuted == state.muted &&
-      renderedPlayback == playback
-  ) {
-    return;
-  }
-
-  // Clear only the status icon area.
-  display.fillRect(90, 166, 60, 35, COLOR_BG);
-
-  if (state.muted) {
-    drawMuteIcon(120, 182, COLOR_MUTE);
-  } else if (state.playback == "PLAYING") {
-    // When music is currently playing, show pause as the available action.
-    drawPauseIcon(120, 182, COLOR_TEXT);
-  } else {
-    // When paused/stopped, show play as the available action.
-    drawPlayIcon(120, 182, COLOR_TEXT);
-  }
-
-  renderedMuted = state.muted;
-  renderedPlayback = playback;
+  return state.groupName.c_str();
 }
 
 ScreenMode currentScreenMode() {
@@ -561,36 +387,25 @@ void drawDisplay() {
     return;
   }
 
+  // Cleared first: the encoder can mark the display dirty again mid-redraw.
+  displayDirty = false;
+
   ScreenMode wanted = currentScreenMode();
 
-  if (wanted != renderedMode) {
+  if (wanted == ScreenMode::MAIN) {
+    screen.drawMain({state.volume, state.muted, roomLabel()});
+  } else if (wanted != renderedMode) {
     switch (wanted) {
       case ScreenMode::NO_WIFI:
-        drawStatusScreen(
-            "SONOS KNOB",
-            "NO WIFI",
-            "reconnecting..."
-        );
+        screen.drawStatus({"SONOS KNOB", "No Wi-Fi", "reconnecting..."});
         break;
 
       case ScreenMode::BRIDGE_OFFLINE:
-        drawStatusScreen(
-            "SONOS KNOB",
-            "BRIDGE",
-            "offline"
-        );
+        screen.drawStatus({"SONOS KNOB", "Bridge offline", BRIDGE_URL});
         break;
 
       case ScreenMode::CONNECTING:
-        drawStatusScreen(
-            "SONOS KNOB",
-            "CONNECTING",
-            "Sonos..."
-        );
-        break;
-
-      case ScreenMode::MAIN:
-        drawMainStaticLayout();
+        screen.drawStatus({"SONOS KNOB", "Connecting", "to Sonos..."});
         break;
 
       default:
@@ -598,12 +413,7 @@ void drawDisplay() {
     }
   }
 
-  if (wanted == ScreenMode::MAIN) {
-    updateVolumeDisplay();
-    updatePlaybackIcon();
-  }
-
-  displayDirty = false;
+  renderedMode = wanted;
 }
 
 // -----------------------------------------------------------------------------
@@ -823,54 +633,7 @@ void setupDisplay() {
   display.begin(LCD_SPI_FREQUENCY);
   display.setRotation(0);
 
-  COLOR_BG =
-      GC9A01A_BLACK;
-
-  COLOR_TEXT =
-      GC9A01A_WHITE;
-
-  COLOR_DIM =
-      display.color565(
-          22,
-          48,
-          98
-      );
-
-  COLOR_ACCENT =
-      display.color565(
-          30,
-          195,
-          255
-      );
-
-  COLOR_MUTE =
-      display.color565(
-          255,
-          70,
-          70
-      );
-
-  display.fillScreen(COLOR_BG);
-
-  drawSpeakerIcon(
-      120,
-      70,
-      COLOR_TEXT
-  );
-
-  drawCenteredText(
-      "SONOS",
-      98,
-      3,
-      COLOR_TEXT
-  );
-
-  drawCenteredText(
-      "starting...",
-      145,
-      1,
-      COLOR_DIM
-  );
+  screen.drawStatus({"SONOS KNOB", "Starting", ""});
 
   delay(500);
 

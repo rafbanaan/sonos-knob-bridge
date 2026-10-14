@@ -32,4 +32,11 @@
 
 #define LCD_SPI_FREQUENCY 20000000
 
-#define DISPLAY_LABEL "Radio"
+// Screen design:
+//   SCREEN_DESIGN_FILL_LEVEL  1c - liquid level rising with the volume (default)
+//   SCREEN_DESIGN_DOT_RING    1a - ring of 40 dots on a dark background
+#define SCREEN_DESIGN SCREEN_DESIGN_FILL_LEVEL
+
+// Room name shown above the volume. Leave empty ("") to show the Sonos group
+// name reported by the bridge.
+#define DISPLAY_LABEL ""

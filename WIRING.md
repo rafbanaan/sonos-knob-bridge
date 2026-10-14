@@ -1,10 +1,10 @@
-# Wiring — XIAO ESP32-C3 + SPI OLED + Rotary Encoder
+# Wiring — XIAO ESP32-C3 + GC9A01 round LCD + Rotary Encoder
 
 This wiring is for:
 
 - Seeed Studio XIAO ESP32-C3 (pre-soldered)
 - Rotary encoder module with `CLK / DT / SW / + / GND`
-- 7-pin SPI OLED with `RST / CS / DC / SDA / SCL / GND / VCC`
+- GC9A01 1.28" round SPI LCD (240×240) with `RST / CS / DC / SDA / SCL / GND / VCC`
 
 ## Encoder
 
@@ -18,9 +18,9 @@ This wiring is for:
 
 Use **3.3 V** for `+`, not 5 V.
 
-## OLED
+## Display
 
-| OLED | XIAO pin | ESP32-C3 GPIO | Function |
+| LCD | XIAO pin | ESP32-C3 GPIO | Function |
 |---|---:|---:|---|
 | RST | D3 | GPIO5 | Display reset |
 | CS | D1 | GPIO3 | Chip select |
@@ -37,21 +37,21 @@ On this display, `SDA` and `SCL` are SPI signals: `SDA = MOSI`, `SCL = SCK`.
 ```text
 SEEED STUDIO XIAO ESP32-C3
 ┌───────────────────────────────┐
-│ D1 / GPIO3  ───────── OLED CS │
-│ D2 / GPIO4  ───────── OLED DC │
-│ D3 / GPIO5  ──────── OLED RST│
+│ D1 / GPIO3  ────────── LCD CS │
+│ D2 / GPIO4  ────────── LCD DC │
+│ D3 / GPIO5  ───────── LCD RST│
 │                               │
 │ D4 / GPIO6  ───── Encoder CLK │
 │ D5 / GPIO7  ───── Encoder DT  │
 │ D7 / GPIO20 ───── Encoder SW  │
 │                               │
-│ D8 / GPIO8  ─────── OLED SCL  │ ← SPI clock
-│ D10/GPIO10 ──────── OLED SDA  │ ← SPI MOSI
+│ D8 / GPIO8  ──────── LCD SCL  │ ← SPI clock
+│ D10/GPIO10 ───────── LCD SDA  │ ← SPI MOSI
 │                               │
-│ 3V3 ─────────────── OLED VCC  │
+│ 3V3 ──────────────── LCD VCC  │
 │  └──────────────── Encoder +  │
 │                               │
-│ GND ─────────────── OLED GND  │
+│ GND ──────────────── LCD GND  │
 │  └──────────────── Encoder GND│
 │                               │
 │ USB-C ───────────── Power      │
@@ -60,6 +60,6 @@ SEEED STUDIO XIAO ESP32-C3
 
 ## Display assumption
 
-The included firmware assumes an `SSD1306 128x64 4-wire SPI` display.
-If your module is SH1106/SH1107/SSD1327/ST7735/ST7789 or another controller,
-the pin wiring can be similar but the display library constructor must change.
+The included firmware targets a `GC9A01 / GC9A01A 240x240` round SPI LCD via
+the Adafruit_GC9A01A library. Another 240×240 SPI panel (for example ST7789)
+can use the same wiring, but the display driver in `main.cpp` must change.
