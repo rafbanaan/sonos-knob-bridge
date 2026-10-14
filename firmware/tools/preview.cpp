@@ -111,7 +111,7 @@ int main(int argc, char **argv) {
   };
 
   for (auto &d : designs) {
-    screens::Renderer renderer(d.design, flush);
+    screens::Renderer renderer(d.design, screens::RoomOverflow::Ellipsis, flush);
 
     renderer.drawMain({38, false, "Kitchen"});
     if (!writePng(dir + "/" + d.name + ".png")) return 1;
@@ -128,6 +128,24 @@ int main(int argc, char **argv) {
     if (memcmp(partial.data(), frame, sizeof(frame)) != 0) {
       fprintf(stderr, "%s: partial redraw differs from full redraw\n", d.name);
       return 1;
+    }
+
+    renderer.drawMain({38, false, "Living Room + Kitchen + Garden"});
+    if (!writePng(dir + "/" + d.name + "-long-name.png")) return 1;
+
+    // Scrolling: every step must match a full redraw at the same offset.
+    screens::Renderer scroller(d.design, screens::RoomOverflow::Scroll, flush);
+    scroller.drawMain({38, false, "Living Room + Kitchen + Garden"});
+    for (uint32_t now = 0; now < 12000; now += 40) {
+      scroller.tick(now);
+      std::vector<uint16_t> partial(frame, frame + kSize * kSize);
+      scroller.invalidate();
+      scroller.drawMain({38, false, "Living Room + Kitchen + Garden"});
+      if (memcmp(partial.data(), frame, sizeof(frame)) != 0) {
+        fprintf(stderr, "%s: scroll step at %u ms differs from full redraw\n", d.name, now);
+        return 1;
+      }
+      if (now == 3000 && !writePng(dir + "/" + d.name + "-scroll.png")) return 1;
     }
 
     renderer.drawStatus({"SONOS KNOB", "No Wi-Fi", "reconnecting..."});

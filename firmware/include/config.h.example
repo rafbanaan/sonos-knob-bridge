@@ -40,3 +40,8 @@
 // Room name shown above the volume. Leave empty ("") to show the Sonos group
 // name reported by the bridge.
 #define DISPLAY_LABEL ""
+
+// Room names too wide for the screen:
+//   ROOM_LABEL_ELLIPSIS  cut off with "..." (default)
+//   ROOM_LABEL_SCROLL    scroll sideways
+#define ROOM_LABEL_OVERFLOW ROOM_LABEL_ELLIPSIS

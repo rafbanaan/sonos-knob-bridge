@@ -21,6 +21,18 @@
 #error "SCREEN_DESIGN must be SCREEN_DESIGN_DOT_RING or SCREEN_DESIGN_FILL_LEVEL"
 #endif
 
+// What to do with a room name that is too wide for the screen.
+#define ROOM_LABEL_ELLIPSIS 1  // cut off with "..."
+#define ROOM_LABEL_SCROLL 2    // scroll sideways
+
+#ifndef ROOM_LABEL_OVERFLOW
+#define ROOM_LABEL_OVERFLOW ROOM_LABEL_ELLIPSIS
+#endif
+
+#if ROOM_LABEL_OVERFLOW != ROOM_LABEL_ELLIPSIS && ROOM_LABEL_OVERFLOW != ROOM_LABEL_SCROLL
+#error "ROOM_LABEL_OVERFLOW must be ROOM_LABEL_ELLIPSIS or ROOM_LABEL_SCROLL"
+#endif
+
 #ifndef DISPLAY_LABEL
 #define DISPLAY_LABEL ""
 #endif
@@ -354,6 +366,7 @@ void pollInputWhileDrawing(void *) {
 
 screens::Renderer screen(
     static_cast<screens::Design>(SCREEN_DESIGN),
+    static_cast<screens::RoomOverflow>(ROOM_LABEL_OVERFLOW),
     flushDisplayRows,
     pollInputWhileDrawing
 );
@@ -691,6 +704,7 @@ void loop() {
   }
 
   drawDisplay();
+  screen.tick(millis());
 
   delay(1);
 }

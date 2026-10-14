@@ -52,7 +52,23 @@ the volume rises, and turn grey when muted.
 
 Both designs show the room name at the top. It comes from `DISPLAY_LABEL` in
 `config.h`, or from the Sonos group name reported by the bridge when
-`DISPLAY_LABEL` is empty. The status screen is shown while starting, while
+`DISPLAY_LABEL` is empty.
+
+A name too wide for the screen (wider than 164 px on Fill level, 150 px on
+Dot ring) is cut off with "..." by default, or scrolls sideways with
+`ROOM_LABEL_OVERFLOW ROOM_LABEL_SCROLL`:
+
+```cpp
+#define ROOM_LABEL_OVERFLOW ROOM_LABEL_ELLIPSIS  // cut off with "..." (default)
+// #define ROOM_LABEL_OVERFLOW ROOM_LABEL_SCROLL // scroll sideways
+```
+
+| Fill level, cut off | Fill level, scrolling | Dot ring, cut off | Dot ring, scrolling |
+|:---:|:---:|:---:|:---:|
+| ![Fill level, long name cut off](docs/screens/fill-level-long-name.png) | ![Fill level, long name scrolling](docs/screens/fill-level-scroll.png) | ![Dot ring, long name cut off](docs/screens/dot-ring-long-name.png) | ![Dot ring, long name scrolling](docs/screens/dot-ring-scroll.png) |
+
+Scrolling moves 25 px per second, pausing for 1.5 s whenever the start of the
+name comes back. Only the rows of the name are redrawn. The status screen is shown while starting, while
 connecting to the bridge, without Wi-Fi and when the bridge is offline.
 
 The numbers use [Caprasimo](https://fonts.google.com/specimen/Caprasimo) and
@@ -189,6 +205,7 @@ All options:
 | `LCD_SPI_FREQUENCY` | `20000000` | Display SPI clock |
 | `SCREEN_DESIGN` | `SCREEN_DESIGN_FILL_LEVEL` | `SCREEN_DESIGN_FILL_LEVEL` (1c) or `SCREEN_DESIGN_DOT_RING` (1a) |
 | `DISPLAY_LABEL` | `""` | Room name on screen; empty uses the Sonos group name |
+| `ROOM_LABEL_OVERFLOW` | `ROOM_LABEL_ELLIPSIS` | Long room names: `ROOM_LABEL_ELLIPSIS` (cut off with "...") or `ROOM_LABEL_SCROLL` |
 
 ## 3. Build with PlatformIO
 
@@ -233,7 +250,8 @@ g++ -std=c++17 -O2 -I firmware/src -o preview \
 ./preview docs/screens
 ```
 
-The preview tool also checks that a partial redraw matches a full redraw.
+The preview tool also checks that partial redraws (volume changes and
+scrolling) match a full redraw.
 
 To regenerate the fonts (for example to add characters or change a size), edit
 the `FONTS` list in `firmware/tools/make_fonts.py` and run:
