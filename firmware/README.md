@@ -50,7 +50,8 @@ Choose the screen design in `include/config.h`:
 
 Both designs show:
 
-- room name (`DISPLAY_LABEL`, or the Sonos group name when empty)
+- room name (`DISPLAY_LABEL`, or the Sonos group name when empty; long names
+  are cut off with "..." or scroll, see `ROOM_LABEL_OVERFLOW`)
 - large central volume value
 - volume level (fill level or dot ring)
 - mute state

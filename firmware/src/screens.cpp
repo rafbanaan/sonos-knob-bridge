@@ -47,6 +47,15 @@ constexpr float kDotOrbit = 106.0f;
 constexpr float kWaveAmplitude = 4.0f;
 constexpr float kWaveLength = 60.0f;
 
+// Room name: the widest it may be drawn, so it stays clear of the round
+// edge (fill level) or the dot ring.
+constexpr int kRoomMaxWidthDotRing = 150;
+constexpr int kRoomMaxWidthFillLevel = 164;
+constexpr int kRoomScrollGap = 40;        // px between the end and the repeated start
+constexpr int kRoomScrollFade = 12;       // px faded out at both clip edges
+constexpr uint32_t kScrollStepMs = 40;    // 25 px per second
+constexpr uint32_t kScrollHoldMs = 1500;  // pause with the start of the name visible
+
 // Lucide icons are drawn with a 2.75 px stroke.
 constexpr float kIconHalfStroke = 1.375f;
 
@@ -126,8 +135,8 @@ float textWidth(const Font &font, const char *text, int spacing) {
 
 }  // namespace
 
-Renderer::Renderer(Design design, FlushFn flush, IdleFn idle, void *ctx)
-    : design_(design), flush_(flush), idle_(idle), ctx_(ctx) {}
+Renderer::Renderer(Design design, RoomOverflow overflow, FlushFn flush, IdleFn idle, void *ctx)
+    : design_(design), overflow_(overflow), flush_(flush), idle_(idle), ctx_(ctx) {}
 
 void Renderer::invalidate() {
   scene_ = Scene::None;
@@ -145,8 +154,8 @@ void Renderer::drawMain(const MainView &requested) {
     strcpy(volumeText, "--");
   }
 
-  bool full = scene_ != Scene::Main || view.muted != view_.muted ||
-              strncmp(room, room_, kMaxRoomLength) != 0;
+  bool roomChanged = strncmp(room, room_, kMaxRoomLength) != 0;
+  bool full = scene_ != Scene::Main || view.muted != view_.muted || roomChanged;
   bool volumeChanged = strcmp(volumeText, volumeText_) != 0;
 
   if (!full && !volumeChanged) {
@@ -181,6 +190,9 @@ void Renderer::drawMain(const MainView &requested) {
   strncpy(room_, room, kMaxRoomLength);
   room_[kMaxRoomLength] = '\0';
   view_.room = room_;
+  if (roomChanged) {
+    layoutRoom();
+  }
   strcpy(volumeText_, volumeText);
   scene_ = Scene::Main;
 
@@ -189,6 +201,78 @@ void Renderer::drawMain(const MainView &requested) {
   } else {
     renderRows(top, bottom);
   }
+}
+
+void Renderer::tick(uint32_t nowMs) {
+  if (scene_ != Scene::Main || !roomScrolls_) {
+    return;
+  }
+
+  if (scrollHoldPending_) {
+    scrollHoldPending_ = false;
+    scrollHoldUntil_ = nowMs + kScrollHoldMs;
+  }
+  if ((int32_t)(nowMs - scrollHoldUntil_) < 0 || nowMs - lastScrollStep_ < kScrollStepMs) {
+    return;
+  }
+
+  lastScrollStep_ = nowMs;
+  scrollOffset_++;
+  if (scrollOffset_ >= roomWidth_ + kRoomScrollGap) {
+    scrollOffset_ = 0;
+    scrollHoldPending_ = true;
+  }
+
+  int baseline = design_ == Design::DotRing ? 102 : 62;
+  int top = kSize, bottom = 0;
+  textRows(FONT_ROOM_15, room_, baseline, top, bottom);
+  renderRows(top, bottom);
+}
+
+void Renderer::layoutRoom() {
+  int maxWidth = design_ == Design::DotRing ? kRoomMaxWidthDotRing : kRoomMaxWidthFillLevel;
+  strcpy(roomShown_, room_);
+  roomWidth_ = (int)ceilf(textWidth(FONT_ROOM_15, room_, 0));
+  roomScrolls_ = false;
+  scrollOffset_ = 0;
+  scrollHoldPending_ = true;
+
+  if (roomWidth_ <= maxWidth) {
+    return;
+  }
+
+  if (overflow_ == RoomOverflow::Scroll) {
+    roomScrolls_ = true;
+    return;
+  }
+
+  // Drop characters (and trailing spaces) until the name plus "..." fits.
+  size_t length = strlen(room_);
+  while (length > 0) {
+    length--;
+    while (length > 0 && room_[length - 1] == ' ') {
+      length--;
+    }
+    memcpy(roomShown_, room_, length);
+    strcpy(roomShown_ + length, "...");
+    if (textWidth(FONT_ROOM_15, roomShown_, 0) <= maxWidth) {
+      break;
+    }
+  }
+}
+
+void Renderer::drawRoom(int baseline, uint16_t color) {
+  if (!roomScrolls_) {
+    text(FONT_ROOM_15, roomShown_, 120, baseline, color);
+    return;
+  }
+
+  int maxWidth = design_ == Design::DotRing ? kRoomMaxWidthDotRing : kRoomMaxWidthFillLevel;
+  int left = 120 - maxWidth / 2, right = left + maxWidth;
+  float x = left - scrollOffset_;
+  textAt(FONT_ROOM_15, room_, x, baseline, color, 0, left, right, kRoomScrollFade);
+  textAt(FONT_ROOM_15, room_, x + roomWidth_ + kRoomScrollGap, baseline, color, 0, left, right,
+         kRoomScrollFade);
 }
 
 void Renderer::drawStatus(const StatusView &view) {
@@ -243,7 +327,7 @@ void Renderer::renderDotRing() {
   }
 
   speakerIcon(108, 50, muted ? kLabel : kIconOnA, muted);
-  text(FONT_ROOM_15, view_.room, 120, 102, kRoomA);
+  drawRoom(102, kRoomA);
   text(FONT_NUMBER_60, volumeText_, 120, 158, muted ? kNumMutedA : kNumOn);
   text(FONT_LABEL_11, muted ? "MUTED" : "VOLUME", 120, 184, kLabel, 2);
 }
@@ -279,7 +363,7 @@ void Renderer::renderFillLevel() {
     }
   }
 
-  text(FONT_ROOM_15, view_.room, 120, 62, kRoomC);
+  drawRoom(62, kRoomC);
   text(FONT_NUMBER_76, volumeText_, 120, 146, muted ? kNumMutedC : kNumOnC);
   speakerIcon(108, 166, kIconC, muted);
   if (muted) {
@@ -448,9 +532,12 @@ void Renderer::text(const Font &font, const char *str, int centerX, int baseline
   if (!str || !*str) {
     return;
   }
+  float x = centerX - textWidth(font, str, spacing) / 2.0f;
+  textAt(font, str, x, baseline, color, spacing, 0, kSize, 0);
+}
 
-  float pen = centerX - textWidth(font, str, spacing) / 2.0f;
-
+void Renderer::textAt(const Font &font, const char *str, float pen, int baseline, uint16_t color,
+                      int spacing, int clipLeft, int clipRight, int fade) {
   for (const char *c = str; *c; c++) {
     const Glyph *glyph = findGlyph(font, *c);
     if (!glyph) {
@@ -460,6 +547,11 @@ void Renderer::text(const Font &font, const char *str, int centerX, int baseline
     int gx = (int)lroundf(pen) + glyph->left;
     int gy = baseline + glyph->top;
     int stride = (glyph->width + 1) / 2;
+    pen += glyph->advance / 16.0f + spacing;
+
+    if (gx + glyph->width <= clipLeft || gx >= clipRight) {
+      continue;
+    }
 
     for (int row = 0; row < glyph->height; row++) {
       int y = gy + row;
@@ -468,14 +560,21 @@ void Renderer::text(const Font &font, const char *str, int centerX, int baseline
       }
       const uint8_t *line = font.bitmap + glyph->offset + row * stride;
       for (int col = 0; col < glyph->width; col++) {
+        int x = gx + col;
         uint8_t nibble = (line[col / 2] >> ((col & 1) ? 0 : 4)) & 0x0F;
-        if (nibble) {
-          blend(gx + col, y, color, nibble * 17);
+        if (!nibble || x < clipLeft || x >= clipRight) {
+          continue;
         }
+        int alpha = nibble * 17;
+        if (fade > 0) {
+          int edge = x - clipLeft < clipRight - 1 - x ? x - clipLeft : clipRight - 1 - x;
+          if (edge < fade) {
+            alpha = alpha * (edge + 1) / (fade + 1);
+          }
+        }
+        blend(x, y, color, (uint8_t)alpha);
       }
     }
-
-    pen += glyph->advance / 16.0f + spacing;
   }
 }
 
