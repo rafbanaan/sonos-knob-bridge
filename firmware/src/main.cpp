@@ -113,10 +113,29 @@ DRAM_ATTR const int8_t ENCODER_TRANSITIONS[16] = {
     0, +1, -1, 0
 };
 
-// Button state
-bool buttonRaw = HIGH;
+// Button state.
+//
+// Like the encoder, the button is captured in a pin-change interrupt: every
+// edge is queued with its time and level, and the main loop replays the edges
+// through the debounce. Presses made while the loop is blocked are not lost,
+// and their length is measured from when they really happened.
+constexpr unsigned long BUTTON_DEBOUNCE_MS = 25;
+
+struct ButtonEdge {
+  uint32_t at;
+  uint8_t level;
+};
+
+constexpr uint8_t BUTTON_QUEUE_SIZE = 32;  // power of two
+
+volatile ButtonEdge buttonQueue[BUTTON_QUEUE_SIZE];
+volatile uint8_t buttonQueueHead = 0;  // written by the interrupt only
+volatile uint8_t buttonQueueTail = 0;  // written by the main loop only
+
 bool buttonStable = HIGH;
-unsigned long buttonChangedAt = 0;
+bool buttonCandidateLevel = HIGH;
+bool buttonCandidatePending = false;
+unsigned long buttonCandidateAt = 0;
 unsigned long buttonPressedAt = 0;
 
 void markDisplayDirty() {
@@ -688,36 +707,35 @@ void flushPendingVolume() {
 // Encoder push button
 // -----------------------------------------------------------------------------
 
-void updateButton() {
-  bool raw =
-      digitalRead(PIN_ENCODER_SW);
+IRAM_ATTR void onButtonChange() {
+  uint8_t level = (REG_READ(GPIO_IN_REG) >> PIN_ENCODER_SW) & 1;
+  uint8_t head = buttonQueueHead;
+  uint8_t next = (head + 1) & (BUTTON_QUEUE_SIZE - 1);
 
-  if (raw != buttonRaw) {
-    buttonRaw = raw;
-    buttonChangedAt = millis();
+  if (next == buttonQueueTail) {
+    return;  // Queue full; updateButton() falls back to the pin level.
   }
 
-  // Debounce.
-  if (
-      millis() -
-      buttonChangedAt < 25
-  ) {
+  buttonQueue[head].at = millis();
+  buttonQueue[head].level = level;
+  buttonQueueHead = next;
+}
+
+// Acts on a debounced level change that started at `at`.
+void applyButtonLevel(bool level, unsigned long at) {
+  if (level == buttonStable) {
     return;
   }
 
-  if (buttonStable == buttonRaw) {
-    return;
-  }
-
-  buttonStable = buttonRaw;
+  buttonStable = level;
 
   if (buttonStable == LOW) {
-    buttonPressedAt = millis();
+    buttonPressedAt = at;
     return;
   }
 
   unsigned long heldFor =
-      millis() - buttonPressedAt;
+      at - buttonPressedAt;
 
   if (heldFor >= LONG_PRESS_MS) {
     Serial.println(
@@ -731,6 +749,53 @@ void updateButton() {
     );
 
     togglePlayback();
+  }
+}
+
+// A level counts once it lasted BUTTON_DEBOUNCE_MS without another edge.
+void onButtonEdge(bool level, unsigned long at) {
+  if (
+      buttonCandidatePending &&
+      at - buttonCandidateAt >= BUTTON_DEBOUNCE_MS
+  ) {
+    applyButtonLevel(buttonCandidateLevel, buttonCandidateAt);
+  }
+
+  buttonCandidateLevel = level;
+  buttonCandidateAt = at;
+  buttonCandidatePending = true;
+}
+
+void updateButton() {
+  while (buttonQueueTail != buttonQueueHead) {
+    uint8_t tail = buttonQueueTail;
+    unsigned long at = buttonQueue[tail].at;
+    bool level = buttonQueue[tail].level;
+
+    buttonQueueTail = (tail + 1) & (BUTTON_QUEUE_SIZE - 1);
+    onButtonEdge(level, at);
+  }
+
+  if (buttonQueueTail != buttonQueueHead) {
+    return;  // An edge arrived meanwhile; it is replayed next time with its time.
+  }
+
+  bool level = digitalRead(PIN_ENCODER_SW);
+
+  if (!buttonCandidatePending) {
+    // Safety net for edges that were not queued (queue full).
+    if (level != buttonStable) {
+      onButtonEdge(level, millis());
+    }
+    return;
+  }
+
+  if (millis() - buttonCandidateAt >= BUTTON_DEBOUNCE_MS) {
+    buttonCandidatePending = false;
+
+    if (level == buttonCandidateLevel) {
+      applyButtonLevel(buttonCandidateLevel, buttonCandidateAt);
+    }
   }
 }
 
@@ -792,6 +857,12 @@ void setup() {
   attachInterrupt(
       digitalPinToInterrupt(PIN_ENCODER_DT),
       onEncoderChange,
+      CHANGE
+  );
+
+  attachInterrupt(
+      digitalPinToInterrupt(PIN_ENCODER_SW),
+      onButtonChange,
       CHANGE
   );
 

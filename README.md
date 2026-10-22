@@ -356,7 +356,7 @@ make the top face look much cleaner.
 - A single failed request does not show "Bridge offline"; that takes 3 in a
   row.
 - Fast encoder movement is coalesced before sending HTTP requests.
-- The encoder is read in a pin-change interrupt, so clicks made while a
-  request to the bridge or a redraw is in progress are not lost; they are
-  applied as soon as it finishes, with acceleration based on when each click
-  happened.
+- The encoder and its push button are read in pin-change interrupts, so
+  clicks and presses made while a request to the bridge or a redraw is in
+  progress are not lost. They are applied as soon as it finishes, with
+  acceleration and short/long press timing based on when they happened.
