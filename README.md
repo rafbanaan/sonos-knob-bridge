@@ -236,10 +236,8 @@ GC9A01 / GC9A01A
 ```
 
 The screen is drawn in 20-row bands from a 9.6 KB buffer, and a volume change
-only redraws the rows that changed. The encoder keeps being read between
-bands, so turning the knob quickly does not lose clicks while the display
-updates. Clicks can still be missed while a request to the bridge is in
-progress, because the encoder is read from the main loop.
+only redraws the rows that changed, and clicks made during a redraw are shown
+as soon as the band being drawn is done.
 
 If the display stays blank or shows noise, lower `LCD_SPI_FREQUENCY` to
 `10000000`; long breadboard wires make high-speed SPI unreliable.
@@ -281,6 +279,10 @@ The default is:
 If volume changes only every second physical click, try `2`.
 
 If direction is reversed, swap GPIO6 and GPIO7.
+
+The firmware learns the encoder's rest (detent) position from the pin state at
+power-on, and counts a click each time the knob settles there again. Avoid
+turning the knob while it starts up.
 
 ## API
 
@@ -354,3 +356,7 @@ make the top face look much cleaner.
 - A single failed request does not show "Bridge offline"; that takes 3 in a
   row.
 - Fast encoder movement is coalesced before sending HTTP requests.
+- The encoder is read in a pin-change interrupt, so clicks made while a
+  request to the bridge or a redraw is in progress are not lost; they are
+  applied as soon as it finishes, with acceleration based on when each click
+  happened.

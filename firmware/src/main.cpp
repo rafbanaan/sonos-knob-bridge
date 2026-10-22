@@ -6,6 +6,8 @@
 #include <Adafruit_GFX.h>
 #include <Adafruit_GC9A01A.h>
 
+#include <soc/gpio_reg.h>
+
 #include "config.h"
 #include "screens.h"
 
@@ -77,15 +79,34 @@ bool statusPollDue = true;
 int bridgeFailures = 0;
 unsigned long lastWifiAttempt = 0;
 
-// Rotary encoder state
-int encoderLastAB = 0;
-int encoderQuarterSteps = 0;
+// Rotary encoder state.
+//
+// The encoder is decoded in a pin-change interrupt, so clicks made while the
+// main loop is blocked (an HTTP request to the bridge, a redraw) are not
+// lost. The interrupt queues each detent with its time; the main loop drains
+// the queue and applies acceleration using those times.
+struct EncoderEvent {
+  uint32_t at;
+  int8_t direction;
+};
+
+constexpr uint8_t ENCODER_QUEUE_SIZE = 64;  // power of two
+
+volatile EncoderEvent encoderQueue[ENCODER_QUEUE_SIZE];
+volatile uint8_t encoderQueueHead = 0;  // written by the interrupt only
+volatile uint8_t encoderQueueTail = 0;  // written by the main loop only
+
+// Interrupt-only decoder state.
+uint8_t encoderLastAB = 0;
+uint8_t encoderRestAB = 0;  // AB at a detent, read at boot
+int8_t encoderQuarterSteps = 0;
+
 int pendingVolumeDelta = 0;
 unsigned long lastEncoderMovement = 0;
 unsigned long lastDetentAt = 0;
 int lastDetentDirection = 0;
 
-const int8_t ENCODER_TRANSITIONS[16] = {
+DRAM_ATTR const int8_t ENCODER_TRANSITIONS[16] = {
     0, -1, +1, 0,
     +1, 0, 0, -1,
     -1, 0, 0, +1,
@@ -398,7 +419,8 @@ void flushDisplayRows(int y, int rows, const uint16_t *pixels, void *) {
   );
 }
 
-// Keep reading the encoder while a redraw is being pushed to the panel.
+// Apply queued clicks while a redraw is being pushed to the panel, so the
+// volume shown keeps up with the knob.
 void pollInputWhileDrawing(void *) {
   updateEncoder();
 }
@@ -472,14 +494,70 @@ void drawDisplay() {
 // Encoder
 // -----------------------------------------------------------------------------
 
-int readEncoderAB() {
-  int a =
-      digitalRead(PIN_ENCODER_CLK) ? 1 : 0;
-
-  int b =
-      digitalRead(PIN_ENCODER_DT) ? 1 : 0;
+IRAM_ATTR uint8_t readEncoderAB() {
+  // Direct register read: fast and safe inside the interrupt.
+  uint32_t levels = REG_READ(GPIO_IN_REG);
+  uint8_t a = (levels >> PIN_ENCODER_CLK) & 1;
+  uint8_t b = (levels >> PIN_ENCODER_DT) & 1;
 
   return (a << 1) | b;
+}
+
+IRAM_ATTR bool encoderAtRest(uint8_t ab) {
+  if (ENCODER_STEPS_PER_DETENT >= 4) {
+    return ab == encoderRestAB;
+  }
+
+  if (ENCODER_STEPS_PER_DETENT == 2) {
+    // Half-step encoders rest in both the boot state and its opposite.
+    return ab == encoderRestAB || ab == (encoderRestAB ^ 3);
+  }
+
+  return true;
+}
+
+IRAM_ATTR void onEncoderChange() {
+  uint8_t ab = readEncoderAB();
+
+  if (ab == encoderLastAB) {
+    return;
+  }
+
+  encoderQuarterSteps += ENCODER_TRANSITIONS[(encoderLastAB << 2) | ab];
+  encoderLastAB = ab;
+
+  if (!encoderAtRest(ab)) {
+    return;
+  }
+
+  // A detent counts once the knob settles at a rest position after moving at
+  // least half a detent. Missed transitions (fast turns, contact bounce) then
+  // cannot make the count drift: it starts from zero at every rest position.
+  int8_t half = ENCODER_STEPS_PER_DETENT >= 2 ? ENCODER_STEPS_PER_DETENT / 2 : 1;
+  int8_t direction = 0;
+
+  if (encoderQuarterSteps >= half) {
+    direction = +1;
+  } else if (encoderQuarterSteps <= -half) {
+    direction = -1;
+  }
+
+  encoderQuarterSteps = 0;
+
+  if (direction == 0) {
+    return;
+  }
+
+  uint8_t head = encoderQueueHead;
+  uint8_t next = (head + 1) & (ENCODER_QUEUE_SIZE - 1);
+
+  if (next == encoderQueueTail) {
+    return;  // Queue full; far more clicks than can be applied anyway.
+  }
+
+  encoderQueue[head].at = millis();
+  encoderQueue[head].direction = direction;
+  encoderQueueHead = next;
 }
 
 int accelerationMultiplier(
@@ -507,9 +585,7 @@ int accelerationMultiplier(
   return 1;
 }
 
-void onEncoderDetent(int direction) {
-  unsigned long now = millis();
-
+void onEncoderDetent(int direction, unsigned long now) {
   int multiplier =
       accelerationMultiplier(
           now,
@@ -553,33 +629,15 @@ void onEncoderDetent(int direction) {
   );
 }
 
+// Applies the clicks queued by the encoder interrupt.
 void updateEncoder() {
-  int newAB = readEncoderAB();
+  while (encoderQueueTail != encoderQueueHead) {
+    uint8_t tail = encoderQueueTail;
+    unsigned long at = encoderQueue[tail].at;
+    int direction = encoderQueue[tail].direction;
 
-  if (newAB == encoderLastAB) {
-    return;
-  }
-
-  int tableIndex =
-      (encoderLastAB << 2) | newAB;
-
-  encoderQuarterSteps +=
-      ENCODER_TRANSITIONS[tableIndex];
-
-  encoderLastAB = newAB;
-
-  if (
-      encoderQuarterSteps >=
-      ENCODER_STEPS_PER_DETENT
-  ) {
-    encoderQuarterSteps = 0;
-    onEncoderDetent(+1);
-  } else if (
-      encoderQuarterSteps <=
-      -ENCODER_STEPS_PER_DETENT
-  ) {
-    encoderQuarterSteps = 0;
-    onEncoderDetent(-1);
+    encoderQueueTail = (tail + 1) & (ENCODER_QUEUE_SIZE - 1);
+    onEncoderDetent(direction, at);
   }
 }
 
@@ -720,8 +778,22 @@ void setup() {
       INPUT_PULLUP
   );
 
+  // The knob rests at a detent at power-on; that pin state marks a detent.
   encoderLastAB =
       readEncoderAB();
+  encoderRestAB = encoderLastAB;
+
+  attachInterrupt(
+      digitalPinToInterrupt(PIN_ENCODER_CLK),
+      onEncoderChange,
+      CHANGE
+  );
+
+  attachInterrupt(
+      digitalPinToInterrupt(PIN_ENCODER_DT),
+      onEncoderChange,
+      CHANGE
+  );
 
   setupDisplay();
   beginWifi();
