@@ -30,6 +30,11 @@
 #define ACCEL_FAST_MS 75
 #define HTTP_TIMEOUT_MS 1200
 
+// Bridge errors: failed requests in a row before "Bridge offline" is shown,
+// and the longest status poll interval while it keeps failing.
+#define BRIDGE_OFFLINE_AFTER_FAILURES 3
+#define STATUS_POLL_OFFLINE_MS 20000
+
 #define LCD_SPI_FREQUENCY 20000000
 
 // Screen design:

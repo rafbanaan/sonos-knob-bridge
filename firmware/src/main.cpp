@@ -33,6 +33,15 @@
 #error "ROOM_LABEL_OVERFLOW must be ROOM_LABEL_ELLIPSIS or ROOM_LABEL_SCROLL"
 #endif
 
+// Options added after the first release; defaults keep older config.h files working.
+#ifndef BRIDGE_OFFLINE_AFTER_FAILURES
+#define BRIDGE_OFFLINE_AFTER_FAILURES 3
+#endif
+
+#ifndef STATUS_POLL_OFFLINE_MS
+#define STATUS_POLL_OFFLINE_MS 20000
+#endif
+
 #ifndef DISPLAY_LABEL
 #define DISPLAY_LABEL ""
 #endif
@@ -64,6 +73,8 @@ ScreenMode renderedMode = ScreenMode::UNKNOWN;
 bool displayDirty = true;
 
 unsigned long lastStatusPoll = 0;
+bool statusPollDue = true;
+int bridgeFailures = 0;
 unsigned long lastWifiAttempt = 0;
 
 // Rotary encoder state
@@ -102,11 +113,34 @@ void markBridgeOffline() {
   }
 }
 
+// A failed request only marks the bridge offline after several in a row, so a
+// single slow reply (e.g. while the bridge rediscovers Sonos) does not flash
+// the offline screen.
+void recordBridgeFailure() {
+  bridgeFailures++;
+
+  if (bridgeFailures >= BRIDGE_OFFLINE_AFTER_FAILURES) {
+    markBridgeOffline();
+  }
+}
+
+// Status polls back off while the bridge keeps failing.
+unsigned long statusPollInterval() {
+  unsigned long interval = STATUS_POLL_MS;
+
+  for (int i = 0; i < bridgeFailures && interval < STATUS_POLL_OFFLINE_MS; i++) {
+    interval *= 2;
+  }
+
+  return min(interval, (unsigned long)STATUS_POLL_OFFLINE_MS);
+}
+
 void applyJsonState(JsonDocument &doc) {
   bool changed = false;
 
   if (doc["volume"].is<int>()) {
-    int value = clampVolume(doc["volume"].as<int>());
+    // Clicks not yet sent stay visible on top of the reported volume.
+    int value = clampVolume(doc["volume"].as<int>() + pendingVolumeDelta);
     if (value != state.volume) {
       state.volume = value;
       changed = true;
@@ -181,10 +215,13 @@ bool apiRequest(
   HTTPClient http;
   String url = String(BRIDGE_URL) + path;
 
+  // setTimeout() only covers reading the reply; without a connect timeout an
+  // unreachable bridge blocks for the 5 s library default.
+  http.setConnectTimeout(HTTP_TIMEOUT_MS);
   http.setTimeout(HTTP_TIMEOUT_MS);
 
   if (!http.begin(url)) {
-    markBridgeOffline();
+    recordBridgeFailure();
     return false;
   }
 
@@ -216,16 +253,18 @@ bool apiRequest(
         statusCode,
         payload.c_str()
     );
-    markBridgeOffline();
+    recordBridgeFailure();
     return false;
   }
 
   DeserializationError error = deserializeJson(response, payload);
   if (error) {
     Serial.printf("[WARN] JSON parse error: %s\n", error.c_str());
-    markBridgeOffline();
+    recordBridgeFailure();
     return false;
   }
+
+  bridgeFailures = 0;
 
   if (!state.bridgeConnected) {
     state.bridgeConnected = true;
@@ -326,7 +365,7 @@ void updateWifi() {
         WiFi.localIP().toString().c_str()
     );
 
-    lastStatusPoll = 0;
+    statusPollDue = true;
   } else if (!connected) {
     if (state.wifiConnected || state.bridgeConnected) {
       state.wifiConnected = false;
@@ -484,20 +523,23 @@ void onEncoderDetent(int direction) {
   lastDetentDirection = direction;
   lastEncoderMovement = now;
 
-  pendingVolumeDelta += delta;
+  int previousPending = pendingVolumeDelta;
 
   pendingVolumeDelta =
       constrain(
-          pendingVolumeDelta,
+          pendingVolumeDelta + delta,
           -20,
           20
       );
 
+  // Clicks beyond the pending limit are dropped, so they are not shown either.
+  int accepted = pendingVolumeDelta - previousPending;
+
   // Optimistic UI update.
-  if (state.volume >= 0) {
+  if (state.volume >= 0 && accepted != 0) {
     state.volume =
         clampVolume(
-            state.volume + delta
+            state.volume + accepted
         );
 
     markDisplayDirty();
@@ -578,6 +620,9 @@ void flushPendingVolume() {
     );
 
     pendingVolumeDelta = 0;
+
+    // Fetch the real volume soon to replace the optimistic one.
+    statusPollDue = true;
   }
 }
 
@@ -693,14 +738,18 @@ void loop() {
       state.wifiConnected &&
       pendingVolumeDelta == 0 &&
       (
-          lastStatusPoll == 0 ||
+          statusPollDue ||
           millis() -
           lastStatusPoll >=
-          STATUS_POLL_MS
+          statusPollInterval()
       )
   ) {
-    lastStatusPoll = millis();
+    statusPollDue = false;
     fetchStatus();
+
+    // Measured from the end of the request, so a slow or failing bridge
+    // still leaves the loop time to read the encoder and button.
+    lastStatusPoll = millis();
   }
 
   drawDisplay();

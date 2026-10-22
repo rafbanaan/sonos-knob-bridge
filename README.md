@@ -184,8 +184,11 @@ Set Wi-Fi, bridge IP and the same API key:
 ```
 
 `config.h` is ignored by git, so your credentials stay local. When updating
-from an older version, copy the new options from `config.h.example`; options
-missing from `config.h` fall back to their defaults.
+from an older version, compare your `config.h` with `config.h.example`. Options
+added after the first release (`SCREEN_DESIGN`, `DISPLAY_LABEL`,
+`ROOM_LABEL_OVERFLOW`, `BRIDGE_OFFLINE_AFTER_FAILURES`,
+`STATUS_POLL_OFFLINE_MS`) fall back to their defaults when missing; all other
+options are required and the build fails without them.
 
 All options:
 
@@ -199,9 +202,11 @@ All options:
 | `ENCODER_STEPS_PER_DETENT` | `4` | Quadrature steps per click |
 | `LONG_PRESS_MS` | `700` | Hold time for mute |
 | `ENCODER_FLUSH_MS` | `80` | Idle time before a volume change is sent |
-| `STATUS_POLL_MS` | `4000` | Status poll interval |
+| `STATUS_POLL_MS` | `4000` | Status poll interval, measured from the end of the previous poll |
+| `STATUS_POLL_OFFLINE_MS` | `20000` | Longest poll interval; polls back off towards it while the bridge keeps failing |
+| `BRIDGE_OFFLINE_AFTER_FAILURES` | `3` | Failed requests in a row before the "Bridge offline" screen |
 | `ACCEL_MEDIUM_MS`, `ACCEL_FAST_MS` | `150`, `75` | Click intervals for ±2 / ±3 steps |
-| `HTTP_TIMEOUT_MS` | `1200` | Bridge request timeout |
+| `HTTP_TIMEOUT_MS` | `1200` | Connect timeout and reply timeout for bridge requests (the reply timeout is rounded down to whole seconds by the ESP32 HTTP library) |
 | `LCD_SPI_FREQUENCY` | `20000000` | Display SPI clock |
 | `SCREEN_DESIGN` | `SCREEN_DESIGN_FILL_LEVEL` | `SCREEN_DESIGN_FILL_LEVEL` (1c) or `SCREEN_DESIGN_DOT_RING` (1a) |
 | `DISPLAY_LABEL` | `""` | Room name on screen; empty uses the Sonos group name |
@@ -233,7 +238,8 @@ GC9A01 / GC9A01A
 The screen is drawn in 20-row bands from a 9.6 KB buffer, and a volume change
 only redraws the rows that changed. The encoder keeps being read between
 bands, so turning the knob quickly does not lose clicks while the display
-updates.
+updates. Clicks can still be missed while a request to the bridge is in
+progress, because the encoder is read from the main loop.
 
 If the display stays blank or shows noise, lower `LCD_SPI_FREQUENCY` to
 `10000000`; long breadboard wires make high-speed SPI unreliable.
@@ -313,7 +319,13 @@ docs/screens/           Screen previews used in this README
 The bridge discovers the topology and looks for a group whose complete member
 set matches `SONOS_GROUP_MEMBERS`.
 
-It does not permanently save a Sonos group ID.
+It does not permanently save a Sonos group ID. The group is cached for
+`SONOS_GROUP_CACHE_SECONDS`; once that expires, requests keep using the cached
+group while discovery runs again in the background, so they stay fast. If a
+command cannot reach the speaker at all, the bridge rediscovers and tries once
+more. A command that may already have reached the speaker (for example a
+timeout while waiting for its reply) is not repeated, so a mute toggle or a
+volume step is never applied twice.
 
 Volume changes use SoCo's group `set_relative_volume()` operation. Playback is
 sent to the group's coordinator.
@@ -335,6 +347,10 @@ make the top face look much cleaner.
 
 - Keep this service LAN-only.
 - Do not expose bridge port 8000 publicly.
-- The ESP32 uses optimistic volume updates for immediate feedback.
-- It polls Sonos status every 4 seconds while idle.
+- The ESP32 uses optimistic volume updates for immediate feedback. Clicks not
+  yet sent stay included in the shown volume when a reply arrives.
+- It polls Sonos status every 4 seconds while idle, backing off to every 20
+  seconds while the bridge is unreachable.
+- A single failed request does not show "Bridge offline"; that takes 3 in a
+  row.
 - Fast encoder movement is coalesced before sending HTTP requests.
