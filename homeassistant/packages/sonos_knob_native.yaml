@@ -1,0 +1,273 @@
+# Sonos knob, Home Assistant native backend (no bridge container)
+#
+# Uses HA's built in Sonos integration instead of the Docker bridge. Provides the
+# same scripts and sensors as sonos_knob.yaml (the bridge backend), so the ESPHome
+# knob and the dashboard card work with either one. Install ONE of the two packages.
+#
+# The only thing to configure is the list of speakers below (search for CONFIGURE).
+# Use the Sonos media_player entity IDs, not friendly names.
+#
+# How group volume works here: HA has no Sonos group volume, so every volume change
+# applies the same delta to each speaker in the group. That keeps the balance
+# between speakers (Living Room 30 / Kitchen 20 stays 10 apart), except near 0 and
+# 100 where one speaker clamps before the other.
+
+template:
+  - sensor:
+      # Which speaker currently coordinates the configured group. "none" when the
+      # speakers are not grouped exactly as configured (no more, no less).
+      - name: Sonos Knob Coordinator
+        unique_id: sonos_knob_coordinator
+        icon: mdi:speaker-multiple
+        state: >
+          {# CONFIGURE: the Sonos speakers that together form the group #}
+          {% set want = ['media_player.living_room', 'media_player.kitchen'] %}
+          {% set want_sorted = want | sort %}
+          {% set ns = namespace(found='none') %}
+          {% for e in want %}
+            {% set gm = state_attr(e, 'group_members') %}
+            {% if ns.found == 'none' and gm and not is_state(e, 'unavailable')
+                  and (gm | list | sort) == want_sorted %}
+              {% set ns.found = gm[0] %}
+            {% endif %}
+          {% endfor %}
+          {{ ns.found }}
+
+      # Group volume, 0..100. Average of the members, which is close to what the
+      # Sonos app shows as group volume.
+      - name: Sonos Knob Volume
+        unique_id: sonos_knob_volume
+        icon: mdi:volume-high
+        unit_of_measurement: "%"
+        state: >
+          {% set c = states('sensor.sonos_knob_coordinator') %}
+          {% set members = state_attr(c, 'group_members') or [] %}
+          {% set vols = members | map('state_attr', 'volume_level')
+                        | select('number') | list %}
+          {{ ((vols | sum / vols | count) * 100) | round(0) | int if vols else none }}
+        availability: >
+          {% set c = states('sensor.sonos_knob_coordinator') %}
+          {% set members = state_attr(c, 'group_members') or [] %}
+          {{ c not in ['none', 'unknown', 'unavailable']
+             and (members | map('state_attr', 'volume_level') | select('number') | list | count) > 0 }}
+
+      # Same values as the bridge: PLAYING, PAUSED_PLAYBACK, STOPPED, TRANSITIONING, UNKNOWN
+      - name: Sonos Knob Playback
+        unique_id: sonos_knob_playback
+        icon: mdi:play-pause
+        state: >
+          {% set s = states(states('sensor.sonos_knob_coordinator')) %}
+          {{ {'playing': 'PLAYING', 'paused': 'PAUSED_PLAYBACK', 'idle': 'STOPPED',
+              'on': 'STOPPED', 'off': 'STOPPED', 'buffering': 'TRANSITIONING'}
+             .get(s, 'UNKNOWN') }}
+
+      # Short label for the OLED: "Living Room + 1"
+      - name: Sonos Knob Group
+        unique_id: sonos_knob_group
+        icon: mdi:speaker-multiple
+        state: >
+          {% set c = states('sensor.sonos_knob_coordinator') %}
+          {% if c in ['none', 'unknown', 'unavailable'] %}not found
+          {% else %}
+            {% set n = (state_attr(c, 'group_members') or []) | count %}
+            {{ state_attr(c, 'friendly_name') ~ (' + ' ~ (n - 1) if n > 1 else '') }}
+          {% endif %}
+
+      # Media players report volume as 0.0 .. 1.0 (used by the media player below)
+      - name: Sonos Knob Volume Level
+        unique_id: sonos_knob_volume_level
+        state: "{{ (states('sensor.sonos_knob_volume') | float(0) / 100) | round(2) }}"
+        availability: "{{ has_value('sensor.sonos_knob_volume') }}"
+
+  - binary_sensor:
+      - name: Sonos Knob Group Found
+        unique_id: sonos_knob_group_found
+        device_class: connectivity
+        state: "{{ states('sensor.sonos_knob_coordinator') not in ['none', 'unknown', 'unavailable'] }}"
+
+      # Group counts as muted only when every member is muted, like Sonos group mute.
+      - name: Sonos Knob Muted
+        unique_id: sonos_knob_muted
+        icon: mdi:volume-off
+        state: >
+          {% set members = state_attr(states('sensor.sonos_knob_coordinator'), 'group_members') or [] %}
+          {{ members | count > 0
+             and (members | map('state_attr', 'is_volume_muted') | select('true') | list | count)
+                 == members | count }}
+
+script:
+  # Relative group volume. The knob calls this on every coalesced turn.
+  sonos_knob_volume_step:
+    alias: Sonos group volume step
+    icon: mdi:volume-plus
+    # Queued, and each run waits until Sonos reports the new volume, so the next
+    # queued step builds on fresh values instead of a stale attribute.
+    mode: queued
+    max: 20
+    fields:
+      delta:
+        description: Relative volume change, -100 to 100 (the knob sends -10 to 10)
+        example: 2
+        default: 2
+    variables:
+      members: >
+        {{ state_attr(states('sensor.sonos_knob_coordinator'), 'group_members') or [] }}
+      step: "{{ [[delta | default(2) | int(0), -100] | max, 100] | min }}"
+    sequence:
+      - condition: template
+        value_template: "{{ members | count > 0 and step != 0 }}"
+      - repeat:
+          for_each: "{{ members }}"
+          sequence:
+            - variables:
+                target: >
+                  {% set now = (state_attr(repeat.item, 'volume_level') | float(0) * 100) | round(0) | int %}
+                  {{ [[now + step, 0] | max, 100] | min }}
+            - action: media_player.volume_set
+              target:
+                entity_id: "{{ repeat.item }}"
+              data:
+                volume_level: "{{ target / 100 }}"
+            - wait_template: >
+                {{ ((state_attr(repeat.item, 'volume_level') | float(-1)) * 100) | round(0) | int == target }}
+              timeout: "00:00:01"
+              continue_on_timeout: true
+
+  # Absolute group volume (dashboard slider). Shifts every speaker by the same
+  # amount so the balance is kept, then lands the average on the requested value.
+  sonos_knob_volume_set:
+    alias: Sonos group volume set
+    icon: mdi:volume-medium
+    mode: restart
+    fields:
+      volume:
+        description: Absolute group volume, 0 to 100
+        example: 30
+    sequence:
+      - condition: template
+        value_template: "{{ volume is defined and volume | int(-1) >= 0 and has_value('sensor.sonos_knob_volume') }}"
+      - action: script.sonos_knob_volume_step
+        data:
+          delta: "{{ [volume | int, 100] | min - states('sensor.sonos_knob_volume') | int }}"
+
+  sonos_knob_mute_set:
+    alias: Sonos group mute set
+    icon: mdi:volume-off
+    mode: queued
+    max: 3
+    fields:
+      muted:
+        description: true to mute, false to unmute
+        example: true
+    variables:
+      members: >
+        {{ state_attr(states('sensor.sonos_knob_coordinator'), 'group_members') or [] }}
+    sequence:
+      - condition: template
+        value_template: "{{ members | count > 0 }}"
+      - action: media_player.volume_mute
+        target:
+          entity_id: "{{ members }}"
+        data:
+          is_volume_muted: "{{ muted | bool(false) }}"
+
+  sonos_knob_mute_toggle:
+    alias: Sonos group mute toggle
+    icon: mdi:volume-off
+    mode: queued
+    max: 3
+    sequence:
+      - action: script.sonos_knob_mute_set
+        data:
+          muted: "{{ not is_state('binary_sensor.sonos_knob_muted', 'on') }}"
+
+  # Playback always goes to the coordinator, never to a group member.
+  sonos_knob_play_pause:
+    alias: Sonos group play/pause
+    icon: mdi:play-pause
+    mode: queued
+    max: 3
+    sequence:
+      - condition: state
+        entity_id: binary_sensor.sonos_knob_group_found
+        state: "on"
+      - action: >
+          {{ 'media_player.media_pause' if is_state('sensor.sonos_knob_playback', 'PLAYING')
+             else 'media_player.media_play' }}
+        target:
+          entity_id: "{{ states('sensor.sonos_knob_coordinator') }}"
+
+  sonos_knob_play:
+    alias: Sonos group play
+    icon: mdi:play
+    mode: queued
+    max: 3
+    sequence:
+      - condition: state
+        entity_id: binary_sensor.sonos_knob_group_found
+        state: "on"
+      - action: media_player.media_play
+        target:
+          entity_id: "{{ states('sensor.sonos_knob_coordinator') }}"
+
+  sonos_knob_pause:
+    alias: Sonos group pause
+    icon: mdi:pause
+    mode: queued
+    max: 3
+    sequence:
+      - condition: state
+        entity_id: binary_sensor.sonos_knob_group_found
+        state: "on"
+      - condition: state
+        entity_id: sensor.sonos_knob_playback
+        state: PLAYING
+      - action: media_player.media_pause
+        target:
+          entity_id: "{{ states('sensor.sonos_knob_coordinator') }}"
+
+# Same media player as the bridge package, so the dashboard card is identical.
+# "Turn off" pauses the group; nothing is powered down.
+media_player:
+  - platform: universal
+    name: Sonos Group
+    unique_id: sonos_knob_group_player
+    device_class: speaker
+    state_template: >
+      {% set p = states('sensor.sonos_knob_playback') %}
+      {% if not is_state('binary_sensor.sonos_knob_group_found', 'on') %}unavailable
+      {% elif p == 'PLAYING' %}playing
+      {% elif p == 'PAUSED_PLAYBACK' %}paused
+      {% elif p == 'TRANSITIONING' %}buffering
+      {% elif p == 'STOPPED' %}idle
+      {% else %}unknown{% endif %}
+    commands:
+      turn_on:
+        action: script.sonos_knob_play
+      turn_off:
+        action: script.sonos_knob_pause
+      media_play:
+        action: script.sonos_knob_play
+      media_pause:
+        action: script.sonos_knob_pause
+      media_play_pause:
+        action: script.sonos_knob_play_pause
+      volume_up:
+        action: script.sonos_knob_volume_step
+        data:
+          delta: 2
+      volume_down:
+        action: script.sonos_knob_volume_step
+        data:
+          delta: -2
+      volume_set:
+        action: script.sonos_knob_volume_set
+        data:
+          volume: "{{ (volume_level * 100) | round(0) | int }}"
+      volume_mute:
+        action: script.sonos_knob_mute_set
+        data:
+          muted: "{{ is_volume_muted }}"
+    attributes:
+      volume_level: sensor.sonos_knob_volume_level
+      is_volume_muted: binary_sensor.sonos_knob_muted

@@ -14,6 +14,11 @@ Docker on Unraid/Linux
 Sonos group
 ```
 
+Already run Home Assistant? There is also an ESPHome version of the knob that
+uses Home Assistant's own Sonos integration, so you don't need the bridge
+container at all. Same hardware, same fill-level screen. See
+[Home Assistant](#home-assistant) below.
+
 ## Controls
 
 - Slow turn: volume ±1
@@ -292,9 +297,16 @@ GET  /api/v1/status
 POST /api/v1/volume/relative
 PUT  /api/v1/volume
 POST /api/v1/mute/toggle
+PUT  /api/v1/mute             {"muted": true|false}
 POST /api/v1/playback/toggle
+POST /api/v1/playback/play
+POST /api/v1/playback/pause
 POST /api/v1/discover
 ```
+
+The knob uses the toggles. `PUT /mute`, `/playback/play` and `/playback/pause`
+are idempotent versions for Home Assistant and other automations, so sending
+"pause" twice never starts playback again.
 
 All `/api/v1/*` routes require:
 
@@ -314,6 +326,9 @@ firmware/
   tools/make_fonts.py   Font generator
   tools/preview.cpp     Desktop preview renderer
 docs/screens/           Screen previews used in this README
+docs/home-assistant.md  Home Assistant setup (both options)
+esphome/                ESPHome version of the knob (Home Assistant)
+homeassistant/          HA packages and dashboard card
 ```
 
 ## Sonos behavior
@@ -344,6 +359,27 @@ Bottom: removable service plate
 
 A thin smoked acrylic window over the display will hide the raw module and
 make the top face look much cleaner.
+
+## Home Assistant
+
+Two ways to use the knob with Home Assistant. The full guide is in
+[docs/home-assistant.md](docs/home-assistant.md).
+
+| | Bridge | Home Assistant only |
+| --- | --- | --- |
+| Knob firmware | `firmware/` (PlatformIO) | `esphome/sonos-volume-knob.yaml` |
+| Sonos control | this bridge (SoCo) | HA's built in Sonos integration |
+| Extra container | yes | no |
+| Works when HA is down | yes | no |
+| Group volume | one Sonos call | one call per speaker |
+
+- **No bridge:** flash `esphome/sonos-volume-knob.yaml` and install
+  `homeassistant/packages/sonos_knob_native.yaml`.
+- **With the bridge:** install `homeassistant/packages/sonos_knob.yaml` to get the
+  same group as a media player in HA. Works with either knob firmware.
+
+Both packages create the same entities and scripts, so the ESPHome knob and
+`homeassistant/dashboard-card.yaml` work with either one. Install only one.
 
 ## Notes
 

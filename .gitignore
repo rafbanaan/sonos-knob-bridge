@@ -8,3 +8,5 @@ __pycache__/
 firmware/include/config.h
 .DS_Store
 Thumbs.db
+esphome/secrets.yaml
+esphome/.esphome/

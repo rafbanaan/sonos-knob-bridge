@@ -1,0 +1,255 @@
+# Sonos knob bridge for Home Assistant
+#
+# Exposes the bridge's Sonos group as media_player.sonos_group, with the same
+# behaviour as the physical knob: group volume that keeps speaker balance,
+# play/pause on the coordinator, group mute.
+#
+# Before use:
+#   1. Replace every 192.168.1.50:8000 below with your bridge host and port.
+#   2. Add sonos_bridge_api_key to secrets.yaml (same value as SONOS_API_KEY).
+#   3. Enable packages in configuration.yaml (see docs/home-assistant.md).
+#
+# Home Assistant is optional for the project: the knob keeps working when HA is down.
+#
+# Do not install together with sonos_knob_native.yaml; they define the same entities.
+# The ESPHome knob (esphome/) works with this package as well as the native one.
+
+# ---------------------------------------------------------------- state from the bridge
+rest:
+  - resource: http://192.168.1.50:8000/api/v1/status
+    headers:
+      X-API-Key: !secret sonos_bridge_api_key
+    scan_interval: 5
+    timeout: 3
+    sensor:
+      - name: Sonos Knob Volume
+        unique_id: sonos_knob_volume
+        icon: mdi:volume-high
+        unit_of_measurement: "%"
+        value_template: "{{ value_json.volume if value_json.group_found else none }}"
+      - name: Sonos Knob Playback
+        unique_id: sonos_knob_playback
+        icon: mdi:play-pause
+        value_template: "{{ value_json.playback }}"
+      - name: Sonos Knob Group
+        unique_id: sonos_knob_group
+        icon: mdi:speaker-multiple
+        value_template: "{{ value_json.group_name if value_json.group_found else 'not found' }}"
+    binary_sensor:
+      - name: Sonos Knob Muted
+        unique_id: sonos_knob_muted
+        icon: mdi:volume-off
+        value_template: "{{ value_json.muted == true }}"
+      - name: Sonos Knob Group Found
+        unique_id: sonos_knob_group_found
+        device_class: connectivity
+        value_template: "{{ value_json.group_found == true }}"
+
+template:
+  - sensor:
+      # Media players report volume as 0.0 .. 1.0
+      - name: Sonos Knob Volume Level
+        unique_id: sonos_knob_volume_level
+        state: "{{ (states('sensor.sonos_knob_volume') | float(0) / 100) | round(2) }}"
+        availability: "{{ has_value('sensor.sonos_knob_volume') }}"
+
+# ------------------------------------------------------------------- calls to the bridge
+rest_command:
+  sonos_knob_volume_relative:
+    url: http://192.168.1.50:8000/api/v1/volume/relative
+    method: POST
+    headers:
+      X-API-Key: !secret sonos_bridge_api_key
+    content_type: application/json
+    payload: '{"delta": {{ [[delta | int(0), -10] | max, 10] | min }}}'
+    timeout: 3
+  sonos_knob_volume_set:
+    url: http://192.168.1.50:8000/api/v1/volume
+    method: PUT
+    headers:
+      X-API-Key: !secret sonos_bridge_api_key
+    content_type: application/json
+    payload: '{"volume": {{ [[volume | int(0), 0] | max, 100] | min }}}'
+    timeout: 3
+  sonos_knob_mute_set:
+    url: http://192.168.1.50:8000/api/v1/mute
+    method: PUT
+    headers:
+      X-API-Key: !secret sonos_bridge_api_key
+    content_type: application/json
+    payload: '{"muted": {{ "true" if muted | bool(false) else "false" }}}'
+    timeout: 3
+  sonos_knob_mute_toggle:
+    url: http://192.168.1.50:8000/api/v1/mute/toggle
+    method: POST
+    headers:
+      X-API-Key: !secret sonos_bridge_api_key
+    timeout: 3
+  sonos_knob_play:
+    url: http://192.168.1.50:8000/api/v1/playback/play
+    method: POST
+    headers:
+      X-API-Key: !secret sonos_bridge_api_key
+    timeout: 3
+  sonos_knob_pause:
+    url: http://192.168.1.50:8000/api/v1/playback/pause
+    method: POST
+    headers:
+      X-API-Key: !secret sonos_bridge_api_key
+    timeout: 3
+  sonos_knob_play_pause:
+    url: http://192.168.1.50:8000/api/v1/playback/toggle
+    method: POST
+    headers:
+      X-API-Key: !secret sonos_bridge_api_key
+    timeout: 3
+
+# ------------------------------------------------- scripts (call, then refresh state)
+# Updating one REST entity refreshes the whole shared /status resource, so the
+# dashboard reflects the change right away instead of on the next 5 s poll.
+script:
+  sonos_knob_volume_step:
+    alias: Sonos group volume step
+    icon: mdi:volume-plus
+    mode: queued
+    max: 10
+    fields:
+      delta:
+        description: Relative volume change, -10 to 10
+        example: 2
+        default: 2
+    sequence:
+      - action: rest_command.sonos_knob_volume_relative
+        data:
+          delta: "{{ delta | default(2) }}"
+      - action: homeassistant.update_entity
+        target:
+          entity_id: sensor.sonos_knob_volume
+
+  sonos_knob_volume_set:
+    alias: Sonos group volume set
+    icon: mdi:volume-medium
+    mode: restart
+    fields:
+      volume:
+        description: Absolute group volume, 0 to 100
+        example: 30
+    sequence:
+      # Ignore missing or garbage values instead of falling through to 0.
+      - condition: template
+        value_template: "{{ volume is defined and volume | int(-1) >= 0 }}"
+      - action: rest_command.sonos_knob_volume_set
+        data:
+          volume: "{{ volume }}"
+      - action: homeassistant.update_entity
+        target:
+          entity_id: sensor.sonos_knob_volume
+
+  sonos_knob_mute_set:
+    alias: Sonos group mute set
+    icon: mdi:volume-off
+    mode: queued
+    max: 3
+    fields:
+      muted:
+        description: true to mute, false to unmute
+        example: true
+    sequence:
+      - action: rest_command.sonos_knob_mute_set
+        data:
+          muted: "{{ muted }}"
+      - action: homeassistant.update_entity
+        target:
+          entity_id: sensor.sonos_knob_volume
+
+  sonos_knob_mute_toggle:
+    alias: Sonos group mute toggle
+    icon: mdi:volume-off
+    mode: queued
+    max: 3
+    sequence:
+      - action: rest_command.sonos_knob_mute_toggle
+      - action: homeassistant.update_entity
+        target:
+          entity_id: sensor.sonos_knob_volume
+
+  sonos_knob_play:
+    alias: Sonos group play
+    icon: mdi:play
+    mode: queued
+    max: 3
+    sequence:
+      - action: rest_command.sonos_knob_play
+      - action: homeassistant.update_entity
+        target:
+          entity_id: sensor.sonos_knob_volume
+
+  sonos_knob_pause:
+    alias: Sonos group pause
+    icon: mdi:pause
+    mode: queued
+    max: 3
+    sequence:
+      - action: rest_command.sonos_knob_pause
+      - action: homeassistant.update_entity
+        target:
+          entity_id: sensor.sonos_knob_volume
+
+  sonos_knob_play_pause:
+    alias: Sonos group play/pause
+    icon: mdi:play-pause
+    mode: queued
+    max: 3
+    sequence:
+      - action: rest_command.sonos_knob_play_pause
+      - action: homeassistant.update_entity
+        target:
+          entity_id: sensor.sonos_knob_volume
+
+# ---------------------------------------------------------------- the media player
+# A real media_player entity, so the built in tile card, media control card and
+# more info dialog (volume slider, mute, play/pause, power) all work.
+# "Turn off" pauses the group; it never powers anything down.
+media_player:
+  - platform: universal
+    name: Sonos Group
+    unique_id: sonos_knob_group_player
+    device_class: speaker
+    state_template: >
+      {% set p = states('sensor.sonos_knob_playback') %}
+      {% if not is_state('binary_sensor.sonos_knob_group_found', 'on') %}unavailable
+      {% elif p == 'PLAYING' %}playing
+      {% elif p == 'PAUSED_PLAYBACK' %}paused
+      {% elif p == 'TRANSITIONING' %}buffering
+      {% elif p == 'STOPPED' %}idle
+      {% else %}unknown{% endif %}
+    commands:
+      turn_on:
+        action: script.sonos_knob_play
+      turn_off:
+        action: script.sonos_knob_pause
+      media_play:
+        action: script.sonos_knob_play
+      media_pause:
+        action: script.sonos_knob_pause
+      media_play_pause:
+        action: script.sonos_knob_play_pause
+      volume_up:
+        action: script.sonos_knob_volume_step
+        data:
+          delta: 2
+      volume_down:
+        action: script.sonos_knob_volume_step
+        data:
+          delta: -2
+      volume_set:
+        action: script.sonos_knob_volume_set
+        data:
+          volume: "{{ (volume_level * 100) | round(0) | int }}"
+      volume_mute:
+        action: script.sonos_knob_mute_set
+        data:
+          muted: "{{ is_volume_muted }}"
+    attributes:
+      volume_level: sensor.sonos_knob_volume_level
+      is_volume_muted: binary_sensor.sonos_knob_muted

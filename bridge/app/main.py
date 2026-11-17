@@ -5,7 +5,7 @@ from fastapi import Depends, FastAPI, HTTPException
 from .auth import require_api_key
 from .config import settings
 from .models import (
-    AbsoluteVolumeRequest, DiscoveryResponse, MuteResponse, PlaybackResponse,
+    AbsoluteVolumeRequest, DiscoveryResponse, MuteRequest, MuteResponse, PlaybackResponse,
     RelativeVolumeRequest, StatusResponse, VolumeResponse,
 )
 from .sonos.controller import SonosGroupNotFound, SonosUnavailable, controller
@@ -74,6 +74,34 @@ def mute_toggle():
 def playback_toggle():
     try:
         return {"playback": controller.toggle_playback()}
+    except Exception as exc:
+        raise sonos_http_error(exc) from exc
+
+# Explicit, idempotent versions of the toggles. The knob uses the toggles;
+# Home Assistant and other automations use these so that sending "pause"
+# twice never starts playback again.
+
+@app.put("/api/v1/mute", response_model=MuteResponse,
+         dependencies=[Depends(require_api_key)])
+def mute_set(request: MuteRequest):
+    try:
+        return {"muted": controller.set_mute(request.muted)}
+    except Exception as exc:
+        raise sonos_http_error(exc) from exc
+
+@app.post("/api/v1/playback/play", response_model=PlaybackResponse,
+          dependencies=[Depends(require_api_key)])
+def playback_play():
+    try:
+        return {"playback": controller.play()}
+    except Exception as exc:
+        raise sonos_http_error(exc) from exc
+
+@app.post("/api/v1/playback/pause", response_model=PlaybackResponse,
+          dependencies=[Depends(require_api_key)])
+def playback_pause():
+    try:
+        return {"playback": controller.pause()}
     except Exception as exc:
         raise sonos_http_error(exc) from exc
 

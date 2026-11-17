@@ -18,6 +18,9 @@ class StatusResponse(BaseModel):
 class VolumeResponse(BaseModel):
     volume: int
 
+class MuteRequest(BaseModel):
+    muted: bool
+
 class MuteResponse(BaseModel):
     muted: bool
 

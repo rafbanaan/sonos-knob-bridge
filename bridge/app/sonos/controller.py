@@ -215,4 +215,43 @@ class SonosController:
         with self._lock:
             return self._with_retry(op)
 
+    def set_mute(self, muted: bool) -> bool:
+        """Set the group mute state. Idempotent, for dashboards and automations."""
+        def op(group: ZoneGroup) -> bool:
+            group.mute = bool(muted)
+            return bool(muted)
+        with self._lock:
+            # Setting a fixed state can safely be repeated after any error.
+            value = self._with_retry(op, idempotent=True)
+            logger.info("Group mute set to %s", value)
+            return value
+
+    def play(self) -> str:
+        """Start playback unless it is already playing. Idempotent."""
+        def op(group: ZoneGroup) -> str:
+            coordinator = group.coordinator
+            current = coordinator.get_current_transport_info().get(
+                "current_transport_state", "UNKNOWN"
+            )
+            if current in {"PLAYING", "TRANSITIONING"}:
+                return current
+            coordinator.play()
+            return "PLAYING"
+        with self._lock:
+            return self._with_retry(op, idempotent=True)
+
+    def pause(self) -> str:
+        """Pause playback if it is playing; otherwise leave it as is. Idempotent."""
+        def op(group: ZoneGroup) -> str:
+            coordinator = group.coordinator
+            current = coordinator.get_current_transport_info().get(
+                "current_transport_state", "UNKNOWN"
+            ) or "UNKNOWN"
+            if current not in {"PLAYING", "TRANSITIONING"}:
+                return current
+            coordinator.pause()
+            return "PAUSED_PLAYBACK"
+        with self._lock:
+            return self._with_retry(op, idempotent=True)
+
 controller = SonosController()

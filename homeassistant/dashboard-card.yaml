@@ -1,0 +1,71 @@
+# Dashboard card: Edit dashboard > Add card > Manual, paste this.
+# Built in cards only, no HACS needed.
+#
+# Mirrors the knob:
+#   slider / minus / plus   = turning the knob
+#   play-pause tap          = short press
+#   play-pause hold         = long press (mute)
+type: vertical-stack
+cards:
+  - type: tile
+    entity: media_player.sonos_group
+    name: Sonos
+    icon: mdi:speaker-multiple
+    features_position: bottom
+    features:
+      - type: media-player-volume-slider
+
+  - type: grid
+    columns: 4
+    square: false
+    cards:
+      - type: button
+        name: Volume down
+        icon: mdi:volume-minus
+        show_name: false
+        tap_action:
+          action: perform-action
+          perform_action: script.sonos_knob_volume_step
+          data:
+            delta: -2
+        hold_action:
+          action: perform-action
+          perform_action: script.sonos_knob_volume_step
+          data:
+            delta: -10
+
+      - type: button
+        name: Play / pause
+        icon: mdi:play-pause
+        show_name: false
+        tap_action:
+          action: perform-action
+          perform_action: script.sonos_knob_play_pause
+        hold_action:
+          action: perform-action
+          perform_action: script.sonos_knob_mute_toggle
+
+      - type: button
+        entity: binary_sensor.sonos_knob_muted
+        name: Mute
+        icon: mdi:volume-off
+        show_name: false
+        show_state: true
+        tap_action:
+          action: perform-action
+          perform_action: script.sonos_knob_mute_toggle
+
+      - type: button
+        name: Volume up
+        icon: mdi:volume-plus
+        show_name: false
+        tap_action:
+          action: perform-action
+          perform_action: script.sonos_knob_volume_step
+          data:
+            delta: 2
+        hold_action:
+          action: perform-action
+          perform_action: script.sonos_knob_volume_step
+          data:
+            delta: 10
