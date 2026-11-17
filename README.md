@@ -4,20 +4,20 @@ A local physical Sonos group controller built around an ESP32-C3, EC11 encoder
 and a 1.28" round GC9A01 display (240×240).
 
 ```text
-ESP32-C3 knob
-    │ HTTP / JSON
-    ▼
-FastAPI + SoCo bridge
-Docker on Unraid/Linux
-    │ local Sonos LAN
-    ▼
-Sonos group
+Option A                          Option B
+ESP32-C3 knob                     ESP32-C3 knob (ESPHome)
+    │ HTTP / JSON                     │ ESPHome API
+    ▼                                 ▼
+FastAPI + SoCo bridge             Home Assistant
+Docker on Unraid/Linux            Sonos integration
+    │ local Sonos LAN                 │ local Sonos LAN
+    ▼                                 ▼
+Sonos group                       Sonos group
 ```
 
-Already run Home Assistant? There is also an ESPHome version of the knob that
-uses Home Assistant's own Sonos integration, so you don't need the bridge
-container at all. Same hardware, same fill-level screen. See
-[Home Assistant](#home-assistant) below.
+Run it with a small Docker bridge (no Home Assistant needed), or straight from
+Home Assistant without any extra container. See [Setup](#setup) for a step by
+step guide for both.
 
 ## Controls
 
@@ -112,74 +112,115 @@ round SPI LCD (240×240)** with `RST / CS / DC / SDA / SCL / GND / VCC`.
 
 Power both modules from **3.3 V**. See `WIRING.md` for the complete diagram.
 
-## 1. Configure and run the bridge
+## Setup
 
-Copy `.env.example` to `.env` and edit:
+There are two ways to run the knob. Both use the same hardware and the same
+fill level screen; the difference is what talks to your Sonos speakers.
 
-```env
-SONOS_GROUP_MEMBERS=Living Room,Kitchen
-SONOS_BRIDGE_PORT=8000
-SONOS_API_KEY=replace-with-a-random-key
-SONOS_DISCOVERY_TIMEOUT=5
-SONOS_GROUP_CACHE_SECONDS=30
-LOG_LEVEL=INFO
+| | Option A: Docker bridge | Option B: Home Assistant only |
+| --- | --- | --- |
+| You need | a Linux server, NAS or Unraid box running Docker | Home Assistant OS or Supervised (with the Sonos integration) |
+| Knob firmware | `firmware/` (PlatformIO) | `esphome/sonos-volume-knob.yaml` (ESPHome) |
+| Talks to Sonos via | this bridge (SoCo), in Docker | Home Assistant's own Sonos integration |
+| Works when Home Assistant is down | yes | no |
+| Group volume | one Sonos group call | the same change sent to each speaker |
+| Home Assistant dashboard card | optional, see [A8](#a8-optional-add-it-to-home-assistant) | included |
+
+Pick **A** if you don't run Home Assistant, or want the knob to keep working
+when it is down. Pick **B** if you already run Home Assistant and don't want an
+extra container.
+
+Before either option: build the knob as described in
+[Hardware wiring](#hardware-wiring), and group your Sonos speakers the way you
+want them in the Sonos app. The knob controls an existing group; it does not
+create one.
+
+### Option A: Docker bridge
+
+```text
+Knob (firmware/)  ──HTTP──▶  bridge in Docker  ──LAN──▶  Sonos group
 ```
 
-Start:
+#### A1. Pick a server
+
+Any always-on machine with Docker on the **same network as the Sonos speakers**
+(same subnet/VLAN; discovery uses multicast). Give it a fixed IP with a DHCP
+reservation in your router, for example `192.168.1.50`. The knob will use that
+address.
+
+#### A2. Choose your settings
+
+You need two values:
+
+- `SONOS_GROUP_MEMBERS`: the speakers in the group, comma separated, exactly as
+  they are named in the Sonos app, for example `Living Room,Kitchen`. The group
+  must contain exactly these speakers.
+- `SONOS_API_KEY`: a random secret shared by the bridge and the knob. Generate
+  one with:
+
+  ```bash
+  openssl rand -hex 24
+  ```
+
+Optional: `SONOS_BRIDGE_PORT` (default `8000`), `SONOS_DISCOVERY_TIMEOUT`
+(`5`), `SONOS_GROUP_CACHE_SECONDS` (`30`), `LOG_LEVEL` (`INFO`).
+
+#### A3. Start the bridge
+
+**With Docker Compose** on the command line:
 
 ```bash
+git clone https://github.com/rafbanaan/sonos-knob-bridge.git
+cd sonos-knob-bridge
+cp .env.example .env
+nano .env                      # fill in the values from A2
 docker compose up -d --build
+docker compose logs -f         # Ctrl+C to stop watching
 ```
 
-`network_mode: host` is intentional because Sonos discovery uses local
-multicast/SSDP.
+**Or with Portainer:**
 
-Test:
+1. Stacks > **Add stack**, give it a name such as `sonos-knob-bridge`.
+2. Build method: **Repository**.
+3. Repository URL: `https://github.com/rafbanaan/sonos-knob-bridge`,
+   reference `refs/heads/main`, compose path `docker-compose.yml`.
+   If the repository is private, turn on **Authentication** and use a GitHub
+   personal access token with read access to it.
+4. Under **Environment variables**, add `SONOS_GROUP_MEMBERS` and
+   `SONOS_API_KEY` (plus any optional ones).
+5. **Deploy the stack**. To update later, open the stack and use
+   **Pull and redeploy**.
+
+`network_mode: host` in `docker-compose.yml` is intentional: Sonos discovery
+uses multicast, which does not pass through Docker's bridge network. That is
+also why there is no `ports:` mapping.
+
+#### A4. Check the bridge
+
+Replace `SERVER_IP` and `YOUR_KEY`:
 
 ```bash
 curl http://SERVER_IP:8000/health
+# {"status":"ok"}
+
+curl -X POST -H "X-API-Key: YOUR_KEY" http://SERVER_IP:8000/api/v1/discover
+# lists every speaker and group; "target_group_found": true means your group was found
+
+curl -H "X-API-Key: YOUR_KEY" http://SERVER_IP:8000/api/v1/status
+# current group, volume, mute and playback
+
+curl -X POST -H "X-API-Key: YOUR_KEY" -H "Content-Type: application/json" \
+  -d '{"delta":1}' http://SERVER_IP:8000/api/v1/volume/relative
+# the group should get one step louder
 ```
 
-```bash
-curl -X POST \
-  -H "X-API-Key: YOUR_KEY" \
-  http://SERVER_IP:8000/api/v1/discover
-```
+If `target_group_found` is `false`, compare the groups in the `/discover`
+output with `SONOS_GROUP_MEMBERS`. Do not continue until this works.
 
-```bash
-curl \
-  -H "X-API-Key: YOUR_KEY" \
-  http://SERVER_IP:8000/api/v1/status
-```
+#### A5. Configure the knob
 
-Test group volume:
-
-```bash
-curl -X POST \
-  -H "X-API-Key: YOUR_KEY" \
-  -H "Content-Type: application/json" \
-  -d '{"delta":1}' \
-  http://SERVER_IP:8000/api/v1/volume/relative
-```
-
-The two Sonos speakers must already be grouped in Sonos. V0.1 does not create
-groups automatically.
-
-## 2. Configure firmware
-
-Copy:
-
-```text
-firmware/include/config.h.example
-```
-
-to:
-
-```text
-firmware/include/config.h
-```
-
-Set Wi-Fi, bridge IP and the same API key:
+Copy `firmware/include/config.h.example` to `firmware/include/config.h` and
+set your Wi-Fi, the bridge address from A1 and the key from A2:
 
 ```cpp
 #define WIFI_SSID "YOUR_WIFI"
@@ -188,10 +229,208 @@ Set Wi-Fi, bridge IP and the same API key:
 #define BRIDGE_API_KEY "YOUR_KEY"
 ```
 
-`config.h` is ignored by git, so your credentials stay local. When updating
-from an older version, compare your `config.h` with `config.h.example`. Options
-added after the first release (`SCREEN_DESIGN`, `DISPLAY_LABEL`,
-`ROOM_LABEL_OVERFLOW`, `BRIDGE_OFFLINE_AFTER_FAILURES`,
+The ESP32-C3 only connects to **2.4 GHz** Wi-Fi. `config.h` is ignored by git,
+so your credentials stay local. All other options are in
+[Firmware options](#firmware-options).
+
+#### A6. Flash the knob
+
+Connect the XIAO over USB-C, then open `firmware` as a PlatformIO project in
+VS Code, or run:
+
+```bash
+cd firmware
+pio run --target upload
+pio device monitor
+```
+
+If the board is not detected, hold the **BOOT** button on the XIAO while
+plugging it in, then try again.
+
+#### A7. Connect
+
+Power the knob. The screen shows:
+
+1. **Starting**, then **Connecting / to Sonos...** while it joins Wi-Fi and
+   reaches the bridge.
+2. The room name and volume once it is connected. Turn the knob: the volume
+   in the Sonos app should follow.
+
+If it stops at a status screen:
+
+| Screen | Check |
+| --- | --- |
+| No Wi-Fi | SSID and password in `config.h`, and that the network is 2.4 GHz |
+| Bridge offline | `BRIDGE_URL` and `BRIDGE_API_KEY` in `config.h`; that A4 works from another device; that no firewall blocks port 8000 |
+
+The serial monitor (`pio device monitor`) logs every request and error.
+
+#### A8. (Optional) Add it to Home Assistant
+
+You can control the same group from a Home Assistant dashboard while the
+bridge keeps doing the work:
+
+1. In `configuration.yaml`, enable packages if you haven't already:
+
+   ```yaml
+   homeassistant:
+     packages: !include_dir_named packages
+   ```
+
+2. Copy `homeassistant/packages/sonos_knob.yaml` to `<config>/packages/` and
+   replace every `192.168.1.50:8000` in it with your bridge address.
+3. Add the key to `<config>/secrets.yaml`:
+
+   ```yaml
+   sonos_bridge_api_key: YOUR_KEY
+   ```
+
+4. Developer tools > YAML > **Check configuration**, then restart Home Assistant.
+5. Add the card: edit a dashboard > **Add card** > **Manual**, and paste
+   `homeassistant/dashboard-card.yaml`.
+
+You now have `media_player.sonos_group` in Home Assistant. The knob keeps
+working when Home Assistant is down.
+
+### Option B: Home Assistant only
+
+```text
+Knob (esphome/)  ──ESPHome API──▶  Home Assistant  ──Sonos integration──▶  Sonos group
+```
+
+No Docker and no bridge. B3 installs ESPHome as a Home Assistant app, which
+needs Home Assistant OS or Supervised. On a Container install, run ESPHome
+separately with its own Docker image instead of B3; everything else is the
+same.
+
+#### B1. Add your Sonos speakers to Home Assistant
+
+1. Settings > **Devices & services**. Sonos is usually found automatically
+   under **Discovered**; select **Add**. If not: **Add integration** > **Sonos**.
+2. Find the speakers' entity IDs: Settings > Devices & services > **Entities**,
+   search for `media_player`. Note the ones in your group, for example
+   `media_player.living_room` and `media_player.kitchen`.
+
+#### B2. Install the Home Assistant package
+
+1. Open your configuration folder, for example with the **File editor** or
+   **Studio Code Server** app.
+2. In `configuration.yaml`, enable packages if you haven't already:
+
+   ```yaml
+   homeassistant:
+     packages: !include_dir_named packages
+   ```
+
+3. Create a `packages` folder next to `configuration.yaml` and copy
+   `homeassistant/packages/sonos_knob_native.yaml` into it.
+4. In that file, find the `CONFIGURE` line and put in your entity IDs from B1:
+
+   ```jinja
+   {% set want = ['media_player.living_room', 'media_player.kitchen'] %}
+   ```
+
+   The group must contain exactly these speakers. Which one leads the group
+   does not matter, and regrouping is picked up automatically.
+
+5. Developer tools > YAML > **Check configuration**, then restart Home Assistant.
+6. Check it: Developer tools > **States**, search `sonos_knob`.
+   `sensor.sonos_knob_coordinator` should show one of your speakers (not `none`)
+   and `sensor.sonos_knob_volume` the group volume.
+
+#### B3. Install ESPHome
+
+Settings > **Apps** > **Install app**, search for **ESPHome Device Builder**,
+install and start it, and turn on **Show in sidebar**.
+
+#### B4. Add the knob to ESPHome
+
+1. Generate an encryption key for the connection between the knob and Home
+   Assistant:
+
+   ```bash
+   openssl rand -base64 32
+   ```
+
+2. In ESPHome, open the **secrets** editor and add:
+
+   ```yaml
+   wifi_ssid: "YOUR_WIFI"
+   wifi_password: "YOUR_PASSWORD"
+   sonos_knob_api_key: "THE_KEY_FROM_STEP_1"
+   sonos_knob_ota_password: "ANY_PASSWORD"
+   ```
+
+   (Also in `esphome/secrets.yaml.example`.) The ESP32-C3 only connects to
+   **2.4 GHz** Wi-Fi.
+
+3. Create a **new device** named `sonos-volume-knob` and replace its whole
+   configuration with the contents of `esphome/sonos-volume-knob.yaml`.
+4. Optional: in the `substitutions:` block at the top, set `display_label` to a
+   fixed room name. Empty shows the Sonos group name. The pins already match
+   [Hardware wiring](#hardware-wiring).
+
+#### B5. Flash the knob
+
+The first install has to go over USB; after that, updates are wireless.
+
+1. Connect the XIAO to your computer over USB-C.
+2. In ESPHome, choose **Install** on the device and pick the USB option. That
+   works from Chrome or Edge. If your browser can't reach the board, download
+   the firmware instead and flash it at [web.esphome.io](https://web.esphome.io).
+3. The first build takes a few minutes because it downloads the toolchain and
+   fonts.
+
+If the board is not detected, hold the **BOOT** button on the XIAO while
+plugging it in, then try again.
+
+#### B6. Connect it to Home Assistant
+
+1. Settings > **Devices & services**. The knob appears under **Discovered** as
+   **Sonos Volume Knob**. Select **Add** and enter the encryption key from B4.
+2. **Required:** on the ESPHome integration card, select the **cogwheel** for
+   the knob, turn on **Allow the device to perform Home Assistant actions** and
+   select **Submit**.
+
+   Without this the screen works but turning the knob does nothing.
+
+#### B7. Check it
+
+The screen shows **Home Assistant / waiting...** until Home Assistant connects,
+then the room name and volume. Turn the knob: the volume in the Sonos app
+should follow. A short press plays or pauses, a long press mutes.
+
+| Screen | Check |
+| --- | --- |
+| No Wi-Fi | Wi-Fi secrets, and that the network is 2.4 GHz |
+| Home Assistant / waiting... | B6 step 1; that the encryption key matches |
+| Sonos offline / group not found | `sensor.sonos_knob_coordinator` (B2 step 6); the speakers must be grouped exactly as in the `CONFIGURE` line |
+| Volume shows, turning does nothing | B6 step 2 |
+
+Device logs are under the knob's **Logs** in ESPHome.
+
+#### B8. Add the dashboard card
+
+Edit a dashboard > **Add card** > **Manual**, and paste
+`homeassistant/dashboard-card.yaml`. It gives the same controls as the knob:
+a volume slider, minus/plus, play/pause (hold to mute) and a mute button.
+
+### Switching between options
+
+The two Home Assistant packages create the same entities and scripts, so the
+ESPHome knob and the dashboard card work with either one. Install only one
+package at a time. More details, including how group volume works without the
+bridge, are in [docs/home-assistant.md](docs/home-assistant.md).
+
+## Firmware options
+
+These apply to the PlatformIO firmware (Option A). The ESPHome version has the
+equivalent settings in the `substitutions:` block of
+`esphome/sonos-volume-knob.yaml`.
+
+When updating from an older version, compare your `config.h` with
+`config.h.example`. Options added after the first release (`SCREEN_DESIGN`,
+`DISPLAY_LABEL`, `ROOM_LABEL_OVERFLOW`, `BRIDGE_OFFLINE_AFTER_FAILURES`,
 `STATUS_POLL_OFFLINE_MS`) fall back to their defaults when missing; all other
 options are required and the build fails without them.
 
@@ -216,19 +455,6 @@ All options:
 | `SCREEN_DESIGN` | `SCREEN_DESIGN_FILL_LEVEL` | `SCREEN_DESIGN_FILL_LEVEL` (1c) or `SCREEN_DESIGN_DOT_RING` (1a) |
 | `DISPLAY_LABEL` | `""` | Room name on screen; empty uses the Sonos group name |
 | `ROOM_LABEL_OVERFLOW` | `ROOM_LABEL_ELLIPSIS` | Long room names: `ROOM_LABEL_ELLIPSIS` (cut off with "...") or `ROOM_LABEL_SCROLL` |
-
-## 3. Build with PlatformIO
-
-Open `firmware` as the PlatformIO project, or run:
-
-```bash
-cd firmware
-pio run
-pio run --target upload
-pio device monitor
-```
-
-The configured PlatformIO target is `seeed_xiao_esp32c3`.
 
 ## Display
 
@@ -359,27 +585,6 @@ Bottom: removable service plate
 
 A thin smoked acrylic window over the display will hide the raw module and
 make the top face look much cleaner.
-
-## Home Assistant
-
-Two ways to use the knob with Home Assistant. The full guide is in
-[docs/home-assistant.md](docs/home-assistant.md).
-
-| | Bridge | Home Assistant only |
-| --- | --- | --- |
-| Knob firmware | `firmware/` (PlatformIO) | `esphome/sonos-volume-knob.yaml` |
-| Sonos control | this bridge (SoCo) | HA's built in Sonos integration |
-| Extra container | yes | no |
-| Works when HA is down | yes | no |
-| Group volume | one Sonos call | one call per speaker |
-
-- **No bridge:** flash `esphome/sonos-volume-knob.yaml` and install
-  `homeassistant/packages/sonos_knob_native.yaml`.
-- **With the bridge:** install `homeassistant/packages/sonos_knob.yaml` to get the
-  same group as a media player in HA. Works with either knob firmware.
-
-Both packages create the same entities and scripts, so the ESPHome knob and
-`homeassistant/dashboard-card.yaml` work with either one. Install only one.
 
 ## Notes
 

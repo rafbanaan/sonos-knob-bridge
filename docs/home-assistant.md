@@ -81,6 +81,8 @@ knob.
 
 ## Setup: ESPHome knob
 
+The README has a full step by step version of this setup ([Option B](../README.md#option-b-home-assistant-only)).
+
 1. Copy `esphome/sonos-volume-knob.yaml` into your ESPHome dashboard (or run
    `esphome run sonos-volume-knob.yaml` from the `esphome/` folder).
 2. Fill in `secrets.yaml` from `esphome/secrets.yaml.example`.
@@ -88,9 +90,10 @@ knob.
    `display_label` (empty shows the Sonos group name), the SPI speed and the
    acceleration timing, which use the same defaults as `config.h.example`.
 4. Flash over USB the first time, then adopt the device in HA.
-5. **Required:** Settings > Devices & services > ESPHome > Sonos Volume Knob >
-   Configure > enable **Allow the device to perform Home Assistant actions**.
-   Without this the screen works but turning the knob does nothing.
+5. **Required:** Settings > Devices & services, then on the ESPHome card select
+   the **cogwheel** for the knob, turn on **Allow the device to perform Home
+   Assistant actions** and select **Submit**. Without this the screen works but
+   turning the knob does nothing.
 
 Later updates go over the air.
 
