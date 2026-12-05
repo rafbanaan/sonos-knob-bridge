@@ -235,17 +235,40 @@ so your credentials stay local. All other options are in
 
 #### A6. Flash the knob
 
-Connect the XIAO over USB-C, then open `firmware` as a PlatformIO project in
-VS Code, or run:
+**With VS Code and PlatformIO (recommended):**
+
+1. Install [VS Code](https://code.visualstudio.com), open **Extensions**, search
+   for **PlatformIO IDE** and install it. The first start installs PlatformIO
+   itself, which takes a few minutes; wait until it says it is done and reload
+   VS Code when asked.
+2. **File > Open Folder** and pick the `firmware` folder (the one with
+   `platformio.ini` in it), not the whole repository. PlatformIO only picks up
+   the project when that file is at the top of the folder you open.
+3. Check that `firmware/include/config.h` exists and is filled in (A5).
+4. Connect the XIAO with a USB-C cable that carries data (some cables only charge).
+5. Click the **→ (Upload)** arrow in the blue status bar at the bottom, or use
+   the PlatformIO icon in the sidebar > **Project Tasks** >
+   **seeed_xiao_esp32c3** > **General** > **Upload**. The first build downloads
+   the ESP32 platform and libraries, so it takes a few minutes; later uploads
+   take seconds.
+6. Click the **plug icon (Serial Monitor)** in the status bar to watch the log
+   (115200 baud, set in `platformio.ini`).
+
+If the upload can't find the board:
+
+- Hold the **BOOT** button on the XIAO while plugging it in, then upload again.
+  After the upload, press **RESET** (or replug) to start the new firmware.
+- Close the Serial Monitor before uploading; it keeps the port busy.
+- With several boards connected, pick the right port with the port selector in
+  the status bar (it says **Auto** by default).
+
+**Or from the command line:**
 
 ```bash
 cd firmware
 pio run --target upload
 pio device monitor
 ```
-
-If the board is not detected, hold the **BOOT** button on the XIAO while
-plugging it in, then try again.
 
 #### A7. Connect
 
@@ -373,16 +396,68 @@ install and start it, and turn on **Show in sidebar**.
 #### B5. Flash the knob
 
 The first install has to go over USB; after that, updates are wireless.
+Pick one of these:
+
+**From the ESPHome Device Builder (easiest):**
 
 1. Connect the XIAO to your computer over USB-C.
 2. In ESPHome, choose **Install** on the device and pick the USB option. That
    works from Chrome or Edge. If your browser can't reach the board, download
-   the firmware instead and flash it at [web.esphome.io](https://web.esphome.io).
+   the firmware instead and flash it at [web.esphome.io](https://web.esphome.io)
+   or with VS Code (next option).
 3. The first build takes a few minutes because it downloads the toolchain and
    fonts.
 
-If the board is not detected, hold the **BOOT** button on the XIAO while
-plugging it in, then try again.
+**With VS Code and PlatformIO:**
+
+ESPHome no longer builds through PlatformIO (since ESPHome 2026.7 it uses
+ESP-IDF directly), so you can't open the ESPHome file as a PlatformIO project.
+You can still use VS Code with the PlatformIO extension to *flash* the firmware
+that ESPHome builds:
+
+1. In ESPHome, choose **Install** > **Manual download** and pick the factory
+   format. You get a file like `sonos-volume-knob.factory.bin`.
+2. In VS Code with the **PlatformIO IDE** extension (see A6), open a PlatformIO
+   terminal: PlatformIO icon in the sidebar > **Quick Access** >
+   **Miscellaneous** > **New Terminal**.
+3. Install PlatformIO's flashing tool once (skip this if you already built the
+   Option A firmware, which installs it):
+
+   ```bash
+   pio pkg install -g -t platformio/tool-esptoolpy
+   ```
+
+4. Connect the XIAO and flash the file (use the full path to the download):
+
+   ```bash
+   pio pkg exec -p tool-esptoolpy -- esptool.py --chip esp32c3 write_flash 0x0 sonos-volume-knob.factory.bin
+   ```
+
+   It finds the port by itself. With several boards connected, add the port
+   before `write_flash`, for example `--port COM5` on Windows or
+   `--port /dev/ttyACM0` on Linux. Use `0x0` only with the factory file.
+   Newer esptool versions print a warning that `esptool.py` and `write_flash`
+   are deprecated; that is harmless, and these names work with both old and
+   new versions.
+5. Press **RESET** on the XIAO (or replug it), then watch it start with
+   `pio device monitor -b 115200`.
+
+**From a VS Code terminal with the ESPHome command line:**
+
+If you'd rather build and flash without the Device Builder, install ESPHome
+locally (`pip install esphome`, Python 3.12 or newer), put your
+`secrets.yaml` next to `esphome/sonos-volume-knob.yaml` (copy it from
+`esphome/secrets.yaml.example`) and run:
+
+```bash
+cd esphome
+esphome run sonos-volume-knob.yaml
+```
+
+It builds, asks which port to flash to, and then shows the log.
+
+If the board is not detected with any of these, hold the **BOOT** button on the
+XIAO while plugging it in, then try again.
 
 #### B6. Connect it to Home Assistant
 
