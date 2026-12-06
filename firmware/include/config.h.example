@@ -23,6 +23,9 @@
 
 #define ENCODER_STEPS_PER_DETENT 4
 
+// Set to 1 if turning right lowers the volume instead of raising it
+#define ENCODER_REVERSE 0
+
 #define LONG_PRESS_MS 700
 #define ENCODER_FLUSH_MS 80
 #define STATUS_POLL_MS 4000

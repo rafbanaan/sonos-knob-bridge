@@ -48,6 +48,11 @@
 #define DISPLAY_LABEL ""
 #endif
 
+// 1 flips which way turns the volume up, without rewiring CLK and DT.
+#ifndef ENCODER_REVERSE
+#define ENCODER_REVERSE 0
+#endif
+
 Adafruit_GC9A01A display(PIN_LCD_CS, PIN_LCD_DC, PIN_LCD_RST);
 
 struct AppState {
@@ -566,6 +571,10 @@ IRAM_ATTR void onEncoderChange() {
   if (direction == 0) {
     return;
   }
+
+#if ENCODER_REVERSE
+  direction = -direction;
+#endif
 
   uint8_t head = encoderQueueHead;
   uint8_t next = (head + 1) & (ENCODER_QUEUE_SIZE - 1);

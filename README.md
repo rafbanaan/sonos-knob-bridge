@@ -505,7 +505,7 @@ equivalent settings in the `substitutions:` block of
 
 When updating from an older version, compare your `config.h` with
 `config.h.example`. Options added after the first release (`SCREEN_DESIGN`,
-`DISPLAY_LABEL`, `ROOM_LABEL_OVERFLOW`, `BRIDGE_OFFLINE_AFTER_FAILURES`,
+`DISPLAY_LABEL`, `ROOM_LABEL_OVERFLOW`, `ENCODER_REVERSE`, `BRIDGE_OFFLINE_AFTER_FAILURES`,
 `STATUS_POLL_OFFLINE_MS`) fall back to their defaults when missing; all other
 options are required and the build fails without them.
 
@@ -519,6 +519,7 @@ All options:
 | `BRIDGE_API_KEY` | — | Same value as `SONOS_API_KEY` |
 | `PIN_LCD_*`, `PIN_ENCODER_*` | XIAO pins above | GPIO assignment |
 | `ENCODER_STEPS_PER_DETENT` | `4` | Quadrature steps per click |
+| `ENCODER_REVERSE` | `0` | `1` flips the turning direction |
 | `LONG_PRESS_MS` | `700` | Hold time for mute |
 | `ENCODER_FLUSH_MS` | `80` | Idle time before a volume change is sent |
 | `STATUS_POLL_MS` | `4000` | Status poll interval, measured from the end of the previous poll |
@@ -584,7 +585,13 @@ The default is:
 
 If volume changes only every second physical click, try `2`.
 
-If direction is reversed, swap GPIO6 and GPIO7.
+If turning right lowers the volume, set this in `config.h` and upload again:
+
+```cpp
+#define ENCODER_REVERSE 1
+```
+
+Swapping the CLK and DT wires (GPIO6 and GPIO7) does the same in hardware.
 
 The firmware learns the encoder's rest (detent) position from the pin state at
 power-on, and counts a click each time the knob settles there again. Avoid
